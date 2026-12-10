@@ -1,0 +1,1 @@
+{"name":"nexusfi-frontend","private":true,"version":"0.1.0","type":"module","scripts":{"dev":"vite","build":"tsc && vite build"},"dependencies":{"@vitejs/plugin-react":"latest","genlayer-js":"latest","react":"latest","react-dom":"latest","viem":"latest","vite":"latest","typescript":"latest"},"devDependencies":{"@types/react":"^19.0.0","@types/react-dom":"^19.0.0"}}
