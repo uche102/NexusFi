@@ -38,11 +38,21 @@ function requiredAddress(name: string): Address {
 }
 
 function requiredPrivateKey(name: string): Hex {
-  const configured = requiredEnv(name).trim().replace(/^0x/i, "");
-  if (!/^[0-9a-fA-F]{64}$/.test(configured)) {
+  const configured = process.env[name];
+  const trimmed = configured?.trim() ?? "";
+  const hasPrefix = /^0x/i.test(trimmed);
+  const keyBody = hasPrefix ? trimmed.slice(2) : trimmed;
+  const hexValid = /^[0-9a-fA-F]{64}$/.test(keyBody);
+  console.info(
+    `[config] ${name}: exists=${configured !== undefined} lengthAfterTrim=${trimmed.length} has0xPrefix=${hasPrefix} hexValid=${hexValid}`,
+  );
+  if (configured === undefined) {
+    throw new Error(`Missing required server environment variable ${name}`);
+  }
+  if (!hexValid) {
     throw new Error(`${name} must be 64 hexadecimal characters, optionally prefixed with 0x`);
   }
-  return `0x${configured}` as Hex;
+  return `0x${keyBody}` as Hex;
 }
 
 function parseUnsigned(value: unknown, field: string): bigint {
