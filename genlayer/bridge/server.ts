@@ -188,10 +188,11 @@ function serviceFromEnvironment(): GenLayerDecisionService {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const service = serviceFromEnvironment();
-  const port = Number(process.env.RISK_API_PORT ?? "8787");
-  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("RISK_API_PORT must be a valid TCP port");
+  const port = Number(process.env.PORT ?? process.env.RISK_API_PORT ?? "8787");
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("PORT or RISK_API_PORT must be a valid TCP port");
   const allowedOrigin = requiredEnv("RISK_API_ORIGIN");
-  createRiskApiServer(service, allowedOrigin).listen(port, "127.0.0.1", () => {
-    console.log(`NexusFi risk API listening on http://127.0.0.1:${port}; GenLayer Studionet (${GENLAYER_CHAIN_ID}), evaluator ${EVALUATOR_ADDRESS}`);
+  const host = "0.0.0.0";
+  createRiskApiServer(service, allowedOrigin).listen(port, host, () => {
+    console.log(`NexusFi risk API listening on http://${host}:${port}; GenLayer Studionet (${GENLAYER_CHAIN_ID}), evaluator ${EVALUATOR_ADDRESS}`);
   });
 }
