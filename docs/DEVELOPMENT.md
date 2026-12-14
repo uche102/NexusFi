@@ -2,12 +2,12 @@
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 22.12+ (the current Vite toolchain requires Node.js 20.19+ or 22.12+)
 - Python 3.12+
 - A local EVM node for Solidity tests/deployment
 - Optional: Docker and the GenLayer CLI for Studio
 
-Install frontend dependencies with `cd frontend && npm install`. Install GenLayer tooling with `python -m pip install -r genlayer/requirements.txt`.
+Install root and frontend dependencies with `npm install` and `cd frontend && npm install`. Install GenLayer tooling with `python -m pip install -r genlayer/requirements.txt`.
 
 Run the frontend with `npm run dev` from `frontend`. Run Python direct tests with `pytest genlayer/tests/direct -q` when `genlayer-test` is installed. Solidity tests use Hardhat once dependencies are installed at the repository root.
 
@@ -20,10 +20,8 @@ npm test
 npm run deploy:local
 ```
 
-The frontend currently remains a dashboard scaffold. Its controls are not wired to wallet transactions until the frontend package dependencies can be installed and the contract ABI/client layer is added.
+For the GenLayer-to-EVM bridge, configure server-only keys and addresses in the root `.env` and public `VITE_*` values in `frontend/.env.local`. Never put private keys in the frontend environment. See [the bridge README](../genlayer/bridge/README.md) for role provisioning and the local API command.
 
-## Verification status in this workspace
-
-Node.js `v22.23.3` and npm `10.9.9` are present. The repository currently has no lockfile because the initial install never completed. A retry with npm's network retries disabled failed with `EAI_AGAIN` resolving `registry.npmjs.org`; npm also reported that `/home/nwakor-uche/.npm/logs` is read-only. No global `hardhat` or `solc` executable is available, so compilation and tests must be rerun in an environment with npm registry access (or with a populated npm cache). The source configuration targets Solidity `0.8.24` and OpenZeppelin Contracts `5.0.2+`.
+The bridge unit tests use mocked network clients and do not send public transactions. End-to-end live consensus and EVM registration still require an explicitly configured server, funded accounts, and an authorized relayer.
 
 Never put a real private key in frontend variables. Use test accounts and test networks only.

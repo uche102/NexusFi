@@ -10,5 +10,5 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["node", "mocha"]
   },
-  "include": ["hardhat.config.ts", "scripts", "contracts/**/*.test.ts"]
+  "include": ["hardhat.config.ts", "scripts", "contracts/**/*.test.ts", "typechain-types/**/*.ts"]
 }

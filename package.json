@@ -1,7 +1,26 @@
 {
   "name": "nexusfi",
   "private": true,
-  "scripts": {"compile": "hardhat compile", "test": "hardhat test", "deploy:local": "hardhat run scripts/deploy.ts --network localhost"},
-  "dependencies": {"@openzeppelin/contracts": "^5.0.2", "dotenv": "^16.4.5"},
-  "devDependencies": {"@nomicfoundation/hardhat-toolbox": "^5.0.0", "hardhat": "^2.22.0", "typescript": "^5.6.0", "ts-node": "^10.9.2"}
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
+    "server:genlayer": "tsx genlayer/bridge/server.ts",
+    "test:bridge": "tsx --test genlayer/bridge/genlayer_bridge.test.ts"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "^5.0.2",
+    "dotenv": "^16.4.5",
+    "genlayer-js": "2.2.0",
+    "proper-lockfile": "^4.1.2",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "@types/proper-lockfile": "^4.1.4",
+    "hardhat": "^2.22.0",
+    "ts-node": "^10.9.2",
+    "tsx": "^4.20.6",
+    "typescript": "^5.6.0"
+  }
 }

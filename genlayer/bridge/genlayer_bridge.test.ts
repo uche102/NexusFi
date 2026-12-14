@@ -1,0 +1,466 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, type Address, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import {
+  EVALUATOR_ADDRESS,
+  fingerprintLoanRequest,
+  GenLayerDecisionService,
+  GenLayerRiskBridge,
+  validateDecision,
+  type GenLayerGateway,
+  type LoanRequest,
+  type RegistryReceipt,
+  type RegistryWriter,
+  type StructuredDecision,
+} from "./genlayer_bridge.js";
+import {
+  EvmDecisionRegistryWriter,
+  type EvmRegistryConfig,
+  type RegistryGateway,
+} from "./evm_registry_writer.js";
+import { FileRegistryJournalStore } from "./registry_journal.js";
+import { parseLoanRequest } from "./server.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const now = 1_900_000_000n;
+const request: LoanRequest = {
+  request_id: `0x${"11".repeat(32)}`,
+  borrower: `0x${"22".repeat(20)}`,
+  asset: `0x${"33".repeat(20)}`,
+  pool: `0x${"44".repeat(20)}`,
+  collateral_value: 1_000n,
+  requested_amount: 100n,
+  liquidity: 500n,
+  policy_version: 1n,
+  max_ltv_bps: 7_500n,
+  expires_at: now + 600n,
+};
+const dummyHash = `0x${"aa".repeat(32)}` as Hex;
+const testRelayer = privateKeyToAccount(generatePrivateKey());
+const writerTestRegistryAbi = parseAbi([
+  "function record((address borrower,address asset,address lendingPool,bytes32 requestId,bytes32 decisionId,uint256 policyVersion,uint256 maxAmount,uint256 maxLtvBps,uint256 expiresAt,bytes32 payloadHash,uint8 status) d)",
+]);
+const registrationContext = {
+  requestFingerprint: fingerprintLoanRequest(request),
+  genlayerTxId: "test-genlayer-tx",
+};
+const registryReceipt: RegistryReceipt = { transactionHash: dummyHash, blockNumber: 23n };
+const derivationTypes = [
+  { type: "bytes32" }, { type: "address" }, { type: "address" }, { type: "address" },
+  { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint8" },
+] as const;
+const payloadTypes = [
+  { type: "bytes32" }, { type: "bytes32" }, { type: "address" }, { type: "address" }, { type: "address" },
+  { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint8" },
+] as const;
+
+function makeDecision(
+  status: StructuredDecision["status"] = "APPROVED",
+  expiresAt = now + 300n,
+  maxAmount = status === "APPROVED" ? request.requested_amount : 0n,
+): StructuredDecision {
+  const statusCode = status === "APPROVED" ? 1 : status === "REJECTED" ? 2 : 3;
+  const decisionId = keccak256(encodeAbiParameters(derivationTypes, [
+    request.request_id as Hex,
+    request.borrower,
+    request.asset,
+    request.pool,
+    request.policy_version,
+    maxAmount,
+    request.max_ltv_bps,
+    expiresAt,
+    statusCode,
+  ]));
+  const payloadHash = keccak256(encodeAbiParameters(payloadTypes, [
+    request.request_id as Hex,
+    decisionId,
+    request.borrower,
+    request.asset,
+    request.pool,
+    request.policy_version,
+    maxAmount,
+    request.max_ltv_bps,
+    expiresAt,
+    statusCode,
+  ]));
+  return {
+    decisionId,
+    requestId: request.request_id as Hex,
+    status,
+    reason: status === "APPROVED" ? "policy_checks_passed" : "policy rejected request",
+    borrower: request.borrower,
+    asset: request.asset,
+    pool: request.pool,
+    policyVersion: request.policy_version,
+    maxAmount,
+    maxLtvBps: request.max_ltv_bps,
+    expiresAt,
+    payloadHash,
+  };
+}
+
+function finalized(decision: StructuredDecision) {
+  return {
+    result: JSON.stringify({
+      ...decision,
+      policyVersion: decision.policyVersion.toString(),
+      maxAmount: decision.maxAmount.toString(),
+      maxLtvBps: decision.maxLtvBps.toString(),
+      expiresAt: decision.expiresAt.toString(),
+    }),
+    statusName: "FINALIZED",
+    txExecutionResultName: "FINISHED_WITH_RETURN",
+  };
+}
+
+function mockGateway(response: unknown, calls: string[] = []): GenLayerGateway {
+  return {
+    getChainId: async () => {
+      calls.push("chain");
+      return 61999;
+    },
+    getContractSchema: async (address) => {
+      calls.push("schema");
+      assert.equal(address, EVALUATOR_ADDRESS);
+      return {} as never;
+    },
+    estimateTransactionFeesForWrite: async (write) => {
+      calls.push("estimate");
+      assert.equal(write.address, EVALUATOR_ADDRESS);
+      return { distribution: {} as never, feeValue: 0n } as never;
+    },
+    writeContract: async (write) => {
+      calls.push("write");
+      assert.equal(write.address, EVALUATOR_ADDRESS);
+      return dummyHash;
+    },
+    waitForFinalization: async () => {
+      calls.push("finalize");
+      return response as never;
+    },
+  } as GenLayerGateway;
+}
+
+const evmConfig: EvmRegistryConfig = {
+  rpcUrl: "http://127.0.0.1:8545",
+  chainId: 31337,
+  registryAddress: `0x${"55".repeat(20)}` as Address,
+  poolAddress: request.pool,
+  assetAddress: request.asset,
+  relayerAddress: testRelayer.address,
+};
+
+function mockRegistryGateway(options: {
+  role?: boolean;
+  receiptStatus?: "success" | "reverted";
+  expectedStatus?: 1 | 2 | 3;
+  calls?: string[];
+  hashes?: { prepared?: Hex };
+} = {}): RegistryGateway {
+  const calls = options.calls ?? [];
+  const hashes = options.hashes ?? {};
+  return {
+    getChainId: async () => evmConfig.chainId,
+    hasRelayerRole: async (registry, address) => {
+      calls.push("role");
+      assert.equal(registry, evmConfig.registryAddress);
+      assert.equal(address, evmConfig.relayerAddress);
+      return options.role ?? true;
+    },
+    prepareRecord: async (registry, record) => {
+      calls.push("prepare");
+      assert.equal(registry, evmConfig.registryAddress);
+      assert.equal(record.status, options.expectedStatus ?? 1);
+      const rawTransaction = await testRelayer.signTransaction({
+        chainId: evmConfig.chainId,
+        nonce: 0,
+        to: registry,
+        value: 0n,
+        gas: 500_000n,
+        gasPrice: 1_000_000_000n,
+        data: encodeFunctionData({
+          abi: writerTestRegistryAbi,
+          functionName: "record",
+          args: [record],
+        }),
+      });
+      const transactionHash = keccak256(rawTransaction);
+      hashes.prepared = transactionHash;
+      return { rawTransaction, transactionHash };
+    },
+    broadcastTransaction: async (rawTransaction) => {
+      calls.push("broadcast");
+      return keccak256(rawTransaction);
+    },
+    waitForReceipt: async (hash) => {
+      calls.push("receipt");
+      assert.equal(hash, hashes.prepared);
+      return { status: options.receiptStatus ?? "success", blockNumber: 23n };
+    },
+  };
+}
+
+test("successful approval is finalized, validated, registered, then returned", async () => {
+  const calls: string[] = [];
+  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client: mockGateway(finalized(makeDecision()), calls), now: () => now });
+  const registry: RegistryWriter = {
+    register: async (decision) => {
+      calls.push("registry");
+      assert.equal(decision.status, "APPROVED");
+      return registryReceipt;
+    },
+  };
+  const service = new GenLayerDecisionService(bridge, registry);
+  const result = await service.evaluateAndRegister(request);
+  assert.equal(result.decision.status, "APPROVED");
+  assert.equal(result.registryReceipt.transactionHash, dummyHash);
+  assert.deepEqual(calls, ["chain", "schema", "estimate", "write", "finalize", "registry"]);
+});
+
+test("failed GenLayer execution is never sent to the EVM registry", async () => {
+  const failed = { ...finalized(makeDecision()), txExecutionResultName: "REVERTED" };
+  const bridge = new GenLayerRiskBridge({
+    endpoint: "https://studio.genlayer.com/api",
+    client: mockGateway(failed),
+    now: () => now,
+  });
+  let registrations = 0;
+  const service = new GenLayerDecisionService(bridge, {
+    register: async () => { registrations += 1; return registryReceipt; },
+  });
+  await assert.rejects(service.evaluateAndRegister(request), /GenLayer execution failed/);
+  assert.equal(registrations, 0);
+});
+
+test("rejection is registered with a non-approving status", async () => {
+  const decision = makeDecision("REJECTED");
+  let recordedStatus: StructuredDecision["status"] | undefined;
+  const service = new GenLayerDecisionService(
+    { evaluate: async () => ({ decision, txId: "genlayer-tx" }) },
+    { register: async (result) => { recordedStatus = result.status; return registryReceipt; } },
+  );
+  const result = await service.evaluateAndRegister(request);
+  assert.equal(result.decision.status, "REJECTED");
+  assert.equal(recordedStatus, "REJECTED");
+});
+
+test("review-required decisions register with non-borrowable status", async () => {
+  const decision = makeDecision("REQUIRES_REVIEW");
+  const writer = new EvmDecisionRegistryWriter(evmConfig, mockRegistryGateway({ expectedStatus: 3 }));
+  const receipt = await writer.register(decision, registrationContext);
+  assert.notEqual(receipt.transactionHash, dummyHash);
+});
+
+test("invalid response fields, status, scope, and amount are rejected", () => {
+  const valid = makeDecision();
+  assert.throws(() => validateDecision(null, request, now), /not a JSON object/);
+  assert.throws(() => validateDecision({ ...valid, status: "UNKNOWN" }, request, now), /invalid decision status/);
+  assert.throws(() => validateDecision({ ...valid, borrower: `0x${"77".repeat(20)}` }, request, now), /scope mismatch/);
+  assert.throws(() => validateDecision({ ...valid, maxAmount: "101" }, request, now), /decision amount exceeds request/);
+  assert.throws(() => validateDecision({ ...valid, maxLtvBps: "500" }, request, now), /collateral LTV limit/);
+});
+
+test("decision ID and payload hash mismatches are rejected", () => {
+  const valid = makeDecision();
+  assert.throws(() => validateDecision({ ...valid, decisionId: dummyHash }, request, now), /decision ID derivation mismatch/);
+  assert.throws(() => validateDecision({ ...valid, payloadHash: dummyHash }, request, now), /payload hash mismatch/);
+});
+
+test("expired decisions are rejected before EVM registration", async () => {
+  const expired = makeDecision("APPROVED", now - 1n);
+  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client: mockGateway(finalized(expired)), now: () => now });
+  await assert.rejects(bridge.evaluate(request), /expiry is invalid or expired/);
+});
+
+test("bridge refuses an RPC endpoint on a chain other than Studionet", async () => {
+  const calls: string[] = [];
+  const client = mockGateway(finalized(makeDecision()), calls);
+  client.getChainId = async () => 31337;
+  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client, now: () => now });
+  await assert.rejects(bridge.evaluate(request), /RPC chain ID mismatch/);
+  assert.deepEqual(calls, []);
+});
+
+test("duplicate requests are rejected after a completed registration", async () => {
+  let evaluations = 0;
+  const service = new GenLayerDecisionService(
+    { evaluate: async () => { evaluations += 1; return { decision: makeDecision(), txId: "genlayer-tx" }; } },
+    { register: async () => registryReceipt },
+  );
+  await service.evaluateAndRegister(request);
+  await assert.rejects(service.evaluateAndRegister(request), /request already submitted/);
+  assert.equal(evaluations, 1);
+});
+
+test("concurrent duplicate requests permit only one evaluation", async () => {
+  let releaseEvaluation: ((value: { decision: StructuredDecision; txId: string }) => void) | undefined;
+  let markStarted: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const gate = new Promise<{ decision: StructuredDecision; txId: string }>((resolve) => { releaseEvaluation = resolve; });
+  let evaluations = 0;
+  const service = new GenLayerDecisionService(
+    { evaluate: async () => { evaluations += 1; markStarted?.(); return gate; } },
+    { register: async () => registryReceipt },
+  );
+  const first = service.evaluateAndRegister(request);
+  await started;
+  await assert.rejects(service.evaluateAndRegister(request), /request already submitted/);
+  releaseEvaluation?.({ decision: makeDecision(), txId: "genlayer-tx" });
+  await first;
+  assert.equal(evaluations, 1);
+});
+
+test("API accepts only requests and rejects frontend-supplied decisions", () => {
+  const body = Object.fromEntries(Object.entries(request).map(([key, value]) => [
+    key,
+    typeof value === "bigint" ? value.toString() : value,
+  ]));
+  assert.deepEqual(parseLoanRequest(body), request);
+  assert.throws(() => parseLoanRequest({ ...body, decision: makeDecision() }), /unsupported fields/);
+});
+
+test("a failed evaluation releases the request ID for retry", async () => {
+  let evaluations = 0;
+  const service = new GenLayerDecisionService(
+    { evaluate: async () => { evaluations += 1; if (evaluations === 1) throw new Error("temporary finalization failure"); return { decision: makeDecision(), txId: "genlayer-tx" }; } },
+    { register: async () => registryReceipt },
+  );
+  await assert.rejects(service.evaluateAndRegister(request), /temporary finalization failure/);
+  assert.equal((await service.evaluateAndRegister(request)).decision.status, "APPROVED");
+  assert.equal(evaluations, 2);
+});
+
+test("failed EVM registration does not return approval and permits retry", async () => {
+  let registrations = 0;
+  const service = new GenLayerDecisionService(
+    { evaluate: async () => ({ decision: makeDecision(), txId: "genlayer-tx" }) },
+    { register: async () => { registrations += 1; if (registrations === 1) throw new Error("EVM receipt reverted"); return registryReceipt; } },
+  );
+  await assert.rejects(service.evaluateAndRegister(request), /EVM receipt reverted/);
+  const result = await service.evaluateAndRegister(request);
+  assert.equal(result.registryReceipt.transactionHash, dummyHash);
+  assert.equal(registrations, 2);
+});
+
+test("unauthorized relayer cannot send a registry transaction", async () => {
+  const calls: string[] = [];
+  const writer = new EvmDecisionRegistryWriter(evmConfig, mockRegistryGateway({ role: false, calls }));
+  await assert.rejects(writer.register(makeDecision(), registrationContext), /does not have registry RELAYER_ROLE/);
+  assert.deepEqual(calls, ["role"]);
+});
+
+test("successful registry registration waits for a successful receipt", async () => {
+  const calls: string[] = [];
+  const hashes: { prepared?: Hex } = {};
+  const writer = new EvmDecisionRegistryWriter(evmConfig, mockRegistryGateway({ calls, hashes }));
+  const receipt = await writer.register(makeDecision(), registrationContext);
+  assert.equal(receipt.transactionHash, hashes.prepared);
+  assert.equal(receipt.blockNumber, registryReceipt.blockNumber);
+  assert.deepEqual(calls, ["role", "prepare", "broadcast", "receipt"]);
+});
+
+test("receipt RPC failure retries the original transaction instead of resubmitting", async () => {
+  const calls: string[] = [];
+  const hashes: { prepared?: Hex } = {};
+  const gateway = mockRegistryGateway({ calls, hashes });
+  const waitForReceipt = gateway.waitForReceipt;
+  let attempts = 0;
+  gateway.waitForReceipt = async (hash) => {
+    attempts += 1;
+    if (attempts === 1) {
+      calls.push("receipt");
+      throw new Error("temporary receipt RPC failure");
+    }
+    return waitForReceipt(hash);
+  };
+  const writer = new EvmDecisionRegistryWriter(evmConfig, gateway);
+  const decision = makeDecision();
+  await assert.rejects(writer.register(decision, registrationContext), /temporary receipt RPC failure/);
+  assert.equal((await writer.register(decision, registrationContext)).transactionHash, hashes.prepared);
+  assert.equal(attempts, 2);
+  assert.deepEqual(calls, ["role", "prepare", "broadcast", "receipt", "broadcast", "receipt"]);
+});
+
+test("reverted registry registration is surfaced", async () => {
+  const writer = new EvmDecisionRegistryWriter(evmConfig, mockRegistryGateway({ receiptStatus: "reverted" }));
+  await assert.rejects(writer.register(makeDecision(), registrationContext), /DecisionRegistry.record reverted/);
+});
+
+test("durable journal resumes the same signed EVM transaction after a server restart", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "nexusfi-relayer-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const journalPath = join(directory, "relayer-state.json");
+  const calls: string[] = [];
+  const hashes: { prepared?: Hex } = {};
+  const gateway = mockRegistryGateway({ calls, hashes });
+  const originalBroadcast = gateway.broadcastTransaction;
+  const originalWait = gateway.waitForReceipt;
+  let broadcastAttempts = 0;
+  let receiptAttempts = 0;
+  gateway.broadcastTransaction = async (rawTransaction) => {
+    broadcastAttempts += 1;
+    if (broadcastAttempts === 1) {
+      calls.push("broadcast-ambiguous");
+      throw new Error("RPC timed out after transaction acceptance");
+    }
+    return originalBroadcast(rawTransaction);
+  };
+  gateway.waitForReceipt = async (hash) => {
+    receiptAttempts += 1;
+    if (receiptAttempts === 1) {
+      calls.push("receipt");
+      throw new Error("receipt unavailable");
+    }
+    return originalWait(hash);
+  };
+
+  let evaluations = 0;
+  const firstWriter = new EvmDecisionRegistryWriter(
+    evmConfig,
+    gateway,
+    new FileRegistryJournalStore(journalPath),
+  );
+  const firstService = new GenLayerDecisionService(
+    { evaluate: async () => { evaluations += 1; return { decision: makeDecision(), txId: "genlayer-tx" }; } },
+    firstWriter,
+    undefined,
+    () => now,
+  );
+  await assert.rejects(firstService.evaluateAndRegister(request), /could not confirm registry transaction/);
+
+  const restartedWriter = new EvmDecisionRegistryWriter(
+    evmConfig,
+    gateway,
+    new FileRegistryJournalStore(journalPath),
+  );
+  const restartedService = new GenLayerDecisionService(
+    { evaluate: async () => { evaluations += 1; throw new Error("must recover without reevaluation"); } },
+    restartedWriter,
+    undefined,
+    () => now,
+  );
+  const recovered = await restartedService.evaluateAndRegister(request);
+  assert.equal(recovered.decision.status, "APPROVED");
+  assert.equal(recovered.registryReceipt.transactionHash, hashes.prepared);
+  assert.equal(evaluations, 1);
+  assert.equal(broadcastAttempts, 2);
+  assert.equal(receiptAttempts, 2);
+  assert.deepEqual(calls, ["role", "prepare", "broadcast-ambiguous", "receipt", "broadcast", "receipt"]);
+
+  const completedWriter = new EvmDecisionRegistryWriter(
+    evmConfig,
+    gateway,
+    new FileRegistryJournalStore(journalPath),
+  );
+  const afterCompletion = await new GenLayerDecisionService(
+    { evaluate: async () => { evaluations += 1; throw new Error("completed request must be recovered"); } },
+    completedWriter,
+    undefined,
+    () => now,
+  ).evaluateAndRegister(request);
+  assert.equal(afterCompletion.registryReceipt.transactionHash, hashes.prepared);
+  assert.equal(evaluations, 1);
+});
