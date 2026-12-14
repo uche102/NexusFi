@@ -38,12 +38,11 @@ function requiredAddress(name: string): Address {
 }
 
 function requiredPrivateKey(name: string): Hex {
-  const configured = requiredEnv(name);
-  const value = configured.startsWith("0x") ? configured : `0x${configured}`;
-  if (!/^0x[0-9a-fA-F]{64}$/.test(value)) {
+  const configured = requiredEnv(name).trim().replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]{64}$/.test(configured)) {
     throw new Error(`${name} must be 64 hexadecimal characters, optionally prefixed with 0x`);
   }
-  return value as Hex;
+  return `0x${configured}` as Hex;
 }
 
 function parseUnsigned(value: unknown, field: string): bigint {
