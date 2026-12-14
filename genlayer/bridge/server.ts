@@ -37,6 +37,15 @@ function requiredAddress(name: string): Address {
   return value;
 }
 
+function requiredPrivateKey(name: string): Hex {
+  const configured = requiredEnv(name);
+  const value = configured.startsWith("0x") ? configured : `0x${configured}`;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(value)) {
+    throw new Error(`${name} must be 64 hexadecimal characters, optionally prefixed with 0x`);
+  }
+  return value as Hex;
+}
+
 function parseUnsigned(value: unknown, field: string): bigint {
   if (typeof value !== "string" || value.length > 78 || !/^\d+$/.test(value)) {
     throw new ClientRequestError(`${field} must be a uint256 decimal string`);
@@ -163,10 +172,8 @@ function serviceFromEnvironment(): GenLayerDecisionService {
     throw new Error(`GenLayer network must be Studionet with chain ID ${GENLAYER_CHAIN_ID}`);
   }
   const endpoint = requiredEnv("GENLAYER_RPC_URL");
-  const genlayerPrivateKey = requiredEnv("GENLAYER_ACCOUNT_PRIVATE_KEY") as Hex;
-  if (!/^0x[0-9a-fA-F]{64}$/.test(genlayerPrivateKey)) throw new Error("GENLAYER_ACCOUNT_PRIVATE_KEY must be a 32-byte private key");
-  const relayerPrivateKey = requiredEnv("RELAYER_PRIVATE_KEY") as Hex;
-  if (!/^0x[0-9a-fA-F]{64}$/.test(relayerPrivateKey)) throw new Error("RELAYER_PRIVATE_KEY must be a 32-byte private key");
+  const genlayerPrivateKey = requiredPrivateKey("GENLAYER_ACCOUNT_PRIVATE_KEY");
+  const relayerPrivateKey = requiredPrivateKey("RELAYER_PRIVATE_KEY");
   const chainId = Number(requiredEnv("EVM_CHAIN_ID"));
   if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new Error("EVM_CHAIN_ID must be a positive integer");
   const rpcUrl = requiredEnv("EVM_RPC_URL");
