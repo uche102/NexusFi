@@ -11,3 +11,4 @@ export function normalizeChainId(value: unknown): number | undefined {
 }
 
 export const isHardhatChain = (value: unknown) => normalizeChainId(value) === 31337;
+export const isChain = (value: unknown, chainId: number) => normalizeChainId(value) === chainId;

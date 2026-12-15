@@ -1,6 +1,8 @@
 import { ethers } from "hardhat";
 
 async function main() {
+  const network = await ethers.provider.getNetwork();
+  if (network.chainId !== 31337n) throw new Error("Local deployment script requires Hardhat chain ID 31337");
   const [admin] = await ethers.getSigners();
   const token = await (await ethers.getContractFactory("MockERC20")).deploy();
   const registry = await (await ethers.getContractFactory("DecisionRegistry")).deploy(admin.address);

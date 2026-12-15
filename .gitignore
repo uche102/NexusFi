@@ -15,6 +15,14 @@ typechain-types/
 .env.*.local
 !.env.example
 .data/
+.secrets/
+*.pem
+*.key
+*.keystore
+*.p12
+*.pfx
+credentials.*
+secrets.*
 __pycache__/
 **/__pycache__/
 .pytest_cache/

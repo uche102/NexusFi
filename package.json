@@ -4,7 +4,9 @@
   "scripts": {
     "compile": "hardhat compile",
     "test": "hardhat test",
+    "deploy": "npm run deploy:sepolia",
     "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
+    "deploy:sepolia": "hardhat run scripts/deploy-sepolia.ts --network sepolia",
     "server:genlayer": "tsx genlayer/bridge/server.ts",
     "test:bridge": "tsx --test genlayer/bridge/genlayer_bridge.test.ts"
   },

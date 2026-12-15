@@ -8,6 +8,10 @@ Phase 1 foundation and the lending workflow are implemented and locally tested. 
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
+## Sepolia deployment
+
+Sepolia (chain ID `11155111`) is the default deployment target. Configure `DEPLOYER_PRIVATE_KEY`, `SEPOLIA_RPC_URL`, and `RELAYER_ADDRESS` in the root `.env`, then run `npm run deploy` after reviewing the deployment prerequisites in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). This alias runs the explicitly Sepolia-targeted deployment script. Do not copy contract addresses into Render or the frontend until deployment verification succeeds.
+
 ## Local demo
 
 ```bash
@@ -18,7 +22,7 @@ npx hardhat node
 npm run deploy:local
 ```
 
-Copy the printed token, registry, and pool addresses into `frontend/.env.local`; copy only public `VITE_*` configuration values, never signing keys. Configure the non-`VITE_` server secrets in the repository-root `.env` and follow [the bridge setup](genlayer/bridge/README.md). Start the frontend with `cd frontend && npm run dev` and the bridge with `npm run server:genlayer`. Add the local Hardhat network (chain ID `31337`) to MetaMask and use disposable local accounts only.
+For the local frontend, set `VITE_EVM_NETWORK=local` and `VITE_EVM_RPC_URL=http://127.0.0.1:8545` in `frontend/.env.local`, then copy the printed local token, registry, and pool addresses there. Copy only public `VITE_*` configuration values, never signing keys. Configure the non-`VITE_` server secrets in the repository-root `.env` and follow [the bridge setup](genlayer/bridge/README.md). Start the frontend with `cd frontend && npm run dev` and the bridge with `npm run server:genlayer`. Add the local Hardhat network (chain ID `31337`) to MetaMask and use disposable local accounts only. Local deployments remain available through `npm run deploy:local`; Solidity tests continue to use Hardhat's local in-memory network.
 
 ## Workspace
 
