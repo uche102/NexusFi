@@ -2,6 +2,18 @@ import type { Address, Hex } from "viem";
 import { computePayloadHash, deriveDecisionId } from "./authorization";
 
 export type DecisionStatus = "APPROVED" | "REJECTED" | "REQUIRES_REVIEW";
+export type RiskAssessment = {
+  riskClassification: "LOW" | "MEDIUM" | "HIGH" | "INSUFFICIENT_EVIDENCE";
+  assessmentRationale: string;
+  marketRiskFindings: string;
+  liquidityRiskFindings: string;
+  marketEvidenceStatus: "VERIFIED" | "UNAVAILABLE";
+  assessedCollateralValue: bigint;
+  verifiedCollateralAmount: bigint;
+  borrowerClaimedCollateralValue: bigint;
+  borrowerClaimedLiquidity: bigint;
+  verifiedLiquidity: bigint;
+};
 export type LoanRequest = {
   request_id: string;
   borrower: Address;
@@ -27,6 +39,7 @@ export type StructuredDecision = {
   maxLtvBps: bigint;
   expiresAt: bigint;
   payloadHash: Hex;
+  assessment: RiskAssessment;
 };
 
 const riskApiUrl = import.meta.env.VITE_RISK_API_URL;
@@ -37,7 +50,7 @@ export const genlayerConfig = {
   mode: import.meta.env.VITE_GENLAYER_MODE === "local" ? "local" : "live",
   network: "studionet",
   chainId: 61999,
-  evaluator: "0x1452D79AbcFf1FDc65722e66f412c5D46991b40b",
+  evaluator: import.meta.env.VITE_GENLAYER_RISK_CONTRACT ?? "",
 } as const;
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -81,9 +94,13 @@ export async function evaluateLive(request: LoanRequest): Promise<{
     throw new Error(typeof result.error === "string" ? result.error : `Risk API failed with HTTP ${response.status}`);
   }
   const rawDecision = objectValue(result.decision);
+  const rawAssessment = objectValue(rawDecision.assessment);
   const status = rawDecision.status;
   if (status !== "APPROVED" && status !== "REJECTED" && status !== "REQUIRES_REVIEW") {
     throw new Error("Risk API returned an invalid decision status");
+  }
+  if (status === "APPROVED" && rawAssessment.marketEvidenceStatus !== "VERIFIED") {
+    throw new Error("Risk API cannot approve borrowing without verified market evidence");
   }
   const decision: StructuredDecision = {
     decisionId: String(rawDecision.decisionId) as Hex,
@@ -98,6 +115,18 @@ export async function evaluateLive(request: LoanRequest): Promise<{
     maxLtvBps: bigintValue(rawDecision.maxLtvBps, "maxLtvBps"),
     expiresAt: bigintValue(rawDecision.expiresAt, "expiresAt"),
     payloadHash: String(rawDecision.payloadHash) as Hex,
+    assessment: {
+      riskClassification: rawAssessment.riskClassification as RiskAssessment["riskClassification"],
+      assessmentRationale: String(rawAssessment.assessmentRationale),
+      marketRiskFindings: String(rawAssessment.marketRiskFindings),
+      liquidityRiskFindings: String(rawAssessment.liquidityRiskFindings),
+      marketEvidenceStatus: rawAssessment.marketEvidenceStatus as RiskAssessment["marketEvidenceStatus"],
+      assessedCollateralValue: bigintValue(rawAssessment.assessedCollateralValue, "assessment.assessedCollateralValue"),
+      verifiedCollateralAmount: bigintValue(rawAssessment.verifiedCollateralAmount, "assessment.verifiedCollateralAmount"),
+      borrowerClaimedCollateralValue: bigintValue(rawAssessment.borrowerClaimedCollateralValue, "assessment.borrowerClaimedCollateralValue"),
+      borrowerClaimedLiquidity: bigintValue(rawAssessment.borrowerClaimedLiquidity, "assessment.borrowerClaimedLiquidity"),
+      verifiedLiquidity: bigintValue(rawAssessment.verifiedLiquidity, "assessment.verifiedLiquidity"),
+    },
   };
   if (!bytes32Pattern.test(decision.decisionId) || !bytes32Pattern.test(decision.requestId) ||
       !bytes32Pattern.test(decision.payloadHash) || !addressPattern.test(decision.borrower) ||
@@ -112,13 +141,12 @@ export async function evaluateLive(request: LoanRequest): Promise<{
   }
   if (decision.policyVersion !== request.policy_version ||
       decision.maxAmount > request.requested_amount ||
-      decision.maxAmount > request.liquidity ||
+      decision.maxAmount > decision.assessment.verifiedLiquidity ||
       decision.maxLtvBps <= 0n ||
-      decision.maxLtvBps > request.max_ltv_bps ||
-      decision.maxLtvBps > 10_000n ||
+      decision.maxLtvBps > 5_000n ||
       decision.expiresAt <= BigInt(Math.floor(Date.now() / 1000)) ||
       decision.expiresAt > request.expires_at ||
-      (status === "APPROVED" && decision.maxAmount * 10_000n > request.collateral_value * decision.maxLtvBps)) {
+      (status === "APPROVED" && decision.maxAmount * 10_000n > decision.assessment.assessedCollateralValue * decision.maxLtvBps)) {
     throw new Error("Risk API decision limits or expiry are invalid");
   }
   if ((status === "APPROVED" && decision.maxAmount === 0n) ||
