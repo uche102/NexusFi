@@ -94,6 +94,7 @@ export async function evaluateLive(request: LoanRequest): Promise<{
     throw new Error(typeof result.error === "string" ? result.error : `Risk API failed with HTTP ${response.status}`);
   }
   const rawDecision = objectValue(result.decision);
+  if (rawDecision.assessment === undefined) throw new Error("Risk API decision.assessment is missing");
   const rawAssessment = objectValue(rawDecision.assessment);
   const status = rawDecision.status;
   if (status !== "APPROVED" && status !== "REJECTED" && status !== "REQUIRES_REVIEW") {
@@ -101,6 +102,15 @@ export async function evaluateLive(request: LoanRequest): Promise<{
   }
   if (status === "APPROVED" && rawAssessment.marketEvidenceStatus !== "VERIFIED") {
     throw new Error("Risk API cannot approve borrowing without verified market evidence");
+  }
+  if (!["LOW", "MEDIUM", "HIGH", "INSUFFICIENT_EVIDENCE"].includes(String(rawAssessment.riskClassification)) ||
+      !["VERIFIED", "UNAVAILABLE"].includes(String(rawAssessment.marketEvidenceStatus))) {
+    throw new Error("Risk API decision.assessment has invalid classification or market evidence status");
+  }
+  for (const field of ["assessmentRationale", "marketRiskFindings", "liquidityRiskFindings"] as const) {
+    if (typeof rawAssessment[field] !== "string" || rawAssessment[field].length === 0) {
+      throw new Error(`Risk API decision.assessment.${field} is missing or invalid`);
+    }
   }
   const decision: StructuredDecision = {
     decisionId: String(rawDecision.decisionId) as Hex,

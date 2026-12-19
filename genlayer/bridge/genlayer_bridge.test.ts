@@ -4,6 +4,8 @@ import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, type Addr
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
   EVALUATOR_ADDRESS,
+  EVIDENCE_REGISTRY_ADDRESS,
+  computeEvidenceHash,
   fingerprintLoanRequest,
   GenLayerDecisionService,
   GenLayerRiskBridge,
@@ -12,6 +14,7 @@ import {
   type LoanRequest,
   type RegistryReceipt,
   type RegistryWriter,
+  type RiskAssessment,
   type StructuredDecision,
 } from "./genlayer_bridge.js";
 import {
@@ -20,7 +23,7 @@ import {
   type RegistryGateway,
 } from "./evm_registry_writer.js";
 import { FileRegistryJournalStore } from "./registry_journal.js";
-import { parseLoanRequest } from "./server.js";
+import { parseLoanRequest, serializeResponse } from "./server.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +66,7 @@ function makeDecision(
   maxAmount = status === "APPROVED" ? request.requested_amount : 0n,
 ): StructuredDecision {
   const statusCode = status === "APPROVED" ? 1 : status === "REJECTED" ? 2 : 3;
+  const maxLtvBps = 5_000n;
   const decisionId = keccak256(encodeAbiParameters(derivationTypes, [
     request.request_id as Hex,
     request.borrower,
@@ -70,7 +74,7 @@ function makeDecision(
     request.pool,
     request.policy_version,
     maxAmount,
-    request.max_ltv_bps,
+    maxLtvBps,
     expiresAt,
     statusCode,
   ]));
@@ -82,10 +86,41 @@ function makeDecision(
     request.pool,
     request.policy_version,
     maxAmount,
-    request.max_ltv_bps,
+    maxLtvBps,
     expiresAt,
     statusCode,
   ]));
+  const assessment: RiskAssessment = {
+    riskClassification: "INSUFFICIENT_EVIDENCE",
+    assessmentRationale: "No verified market source is configured for the Sepolia MockERC20.",
+    marketRiskFindings: "Market value unavailable.",
+    liquidityRiskFindings: "Pool facts are independently read from Sepolia.",
+    marketEvidenceStatus: "UNAVAILABLE",
+    assessedCollateralValue: 0n,
+    verifiedCollateralAmount: request.collateral_value,
+    borrowerClaimedCollateralValue: request.collateral_value,
+    borrowerClaimedLiquidity: request.liquidity,
+    verifiedLiquidity: request.liquidity,
+    evidenceHash: `0x${"00".repeat(32)}`,
+    evidenceBlockHash: dummyHash,
+    evidenceChainId: 11155111n,
+    evidenceAsset: request.asset,
+    evidencePool: request.pool,
+    evidenceRegistry: EVIDENCE_REGISTRY_ADDRESS,
+    evidenceBlockNumber: 23n,
+    evidenceBlockTimestamp: now - 20n,
+    evidenceObservedAt: now,
+    evidenceTotalSupplied: request.liquidity,
+    evidenceTotalBorrowed: 0n,
+    evidenceTokenSupply: 1_000n,
+    evidenceCollateralFactorBps: 7_500n,
+    evidencePoolPaused: false,
+    evidencePoolCodeHash: dummyHash,
+    evidenceTokenCodeHash: dummyHash,
+    evidenceSources: ["ethereum-sepolia-rpc.publicnode.com", "1rpc.io"],
+    evidenceFresh: true,
+  };
+  assessment.evidenceHash = computeEvidenceHash(assessment);
   return {
     decisionId,
     requestId: request.request_id as Hex,
@@ -96,9 +131,10 @@ function makeDecision(
     pool: request.pool,
     policyVersion: request.policy_version,
     maxAmount,
-    maxLtvBps: request.max_ltv_bps,
+    maxLtvBps,
     expiresAt,
     payloadHash,
+    assessment,
   };
 }
 
@@ -110,6 +146,12 @@ function finalized(decision: StructuredDecision) {
       maxAmount: decision.maxAmount.toString(),
       maxLtvBps: decision.maxLtvBps.toString(),
       expiresAt: decision.expiresAt.toString(),
+      assessment: Object.fromEntries(
+        Object.entries(decision.assessment).map(([key, value]) => [
+          key,
+          typeof value === "bigint" ? value.toString() : value,
+        ]),
+      ),
     }),
     statusName: "FINALIZED",
     txExecutionResultName: "FINISHED_WITH_RETURN",
@@ -203,19 +245,20 @@ function mockRegistryGateway(options: {
   };
 }
 
-test("successful approval is finalized, validated, registered, then returned", async () => {
+test("finalized insufficient-evidence assessment is registered as non-borrowable", async () => {
   const calls: string[] = [];
-  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client: mockGateway(finalized(makeDecision()), calls), now: () => now });
+  const review = makeDecision("REQUIRES_REVIEW");
+  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client: mockGateway(finalized(review), calls), now: () => now });
   const registry: RegistryWriter = {
     register: async (decision) => {
       calls.push("registry");
-      assert.equal(decision.status, "APPROVED");
+      assert.equal(decision.status, "REQUIRES_REVIEW");
       return registryReceipt;
     },
   };
   const service = new GenLayerDecisionService(bridge, registry);
   const result = await service.evaluateAndRegister(request);
-  assert.equal(result.decision.status, "APPROVED");
+  assert.equal(result.decision.status, "REQUIRES_REVIEW");
   assert.equal(result.registryReceipt.transactionHash, dummyHash);
   assert.deepEqual(calls, ["chain", "schema", "estimate", "write", "finalize", "registry"]);
 });
@@ -255,22 +298,40 @@ test("review-required decisions register with non-borrowable status", async () =
 });
 
 test("invalid response fields, status, scope, and amount are rejected", () => {
-  const valid = makeDecision();
+  const valid = makeDecision("REQUIRES_REVIEW");
   assert.throws(() => validateDecision(null, request, now), /not a JSON object/);
   assert.throws(() => validateDecision({ ...valid, status: "UNKNOWN" }, request, now), /invalid decision status/);
   assert.throws(() => validateDecision({ ...valid, borrower: `0x${"77".repeat(20)}` }, request, now), /scope mismatch/);
-  assert.throws(() => validateDecision({ ...valid, maxAmount: "101" }, request, now), /decision amount exceeds request/);
-  assert.throws(() => validateDecision({ ...valid, maxLtvBps: "500" }, request, now), /collateral LTV limit/);
+  assert.throws(() => validateDecision({ ...valid, maxAmount: "1001" }, request, now), /decision amount exceeds request/);
+  assert.throws(() => validateDecision({ ...valid, assessment: undefined }, request, now), /assessment is missing or malformed/);
+  assert.throws(() => validateDecision({ ...valid, assessment: { ...valid.assessment, riskClassification: "BOGUS" } }, request, now), /invalid risk classification/);
+  assert.throws(() => validateDecision({ ...valid, assessment: { ...valid.assessment, evidenceHash: dummyHash } }, request, now), /evidence hash mismatch/);
+});
+
+test("approval is blocked without verified market-price evidence", () => {
+  const fabricated = makeDecision("APPROVED");
+  assert.throws(() => validateDecision(fabricated, request, now), /approval is disabled/);
+});
+
+test("stale or non-independent evidence sources cannot support a decision", () => {
+  const stale = makeDecision("REQUIRES_REVIEW");
+  stale.assessment.evidenceBlockTimestamp = now - 1_801n;
+  stale.assessment.evidenceHash = computeEvidenceHash(stale.assessment);
+  assert.throws(() => validateDecision(stale, request, now), /evidence is stale/);
+
+  const duplicateSource = makeDecision("REQUIRES_REVIEW");
+  duplicateSource.assessment.evidenceSources = ["same-rpc.example", "same-rpc.example"];
+  assert.throws(() => validateDecision(duplicateSource, request, now), /independent evidence sources/);
 });
 
 test("decision ID and payload hash mismatches are rejected", () => {
-  const valid = makeDecision();
+  const valid = makeDecision("REQUIRES_REVIEW");
   assert.throws(() => validateDecision({ ...valid, decisionId: dummyHash }, request, now), /decision ID derivation mismatch/);
   assert.throws(() => validateDecision({ ...valid, payloadHash: dummyHash }, request, now), /payload hash mismatch/);
 });
 
 test("expired decisions are rejected before EVM registration", async () => {
-  const expired = makeDecision("APPROVED", now - 1n);
+  const expired = makeDecision("REQUIRES_REVIEW", now - 1n);
   const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client: mockGateway(finalized(expired)), now: () => now });
   await assert.rejects(bridge.evaluate(request), /expiry is invalid or expired/);
 });
@@ -320,6 +381,19 @@ test("API accepts only requests and rejects frontend-supplied decisions", () => 
   ]));
   assert.deepEqual(parseLoanRequest(body), request);
   assert.throws(() => parseLoanRequest({ ...body, decision: makeDecision() }), /unsupported fields/);
+});
+
+test("API serialization preserves the finalized validated assessment", () => {
+  const decision = makeDecision("REQUIRES_REVIEW");
+  const response = serializeResponse({ decision, genlayerTxId: "genlayer-tx", registryReceipt });
+  assert.equal(response.decision.decisionId, decision.decisionId);
+  assert.equal(response.decision.assessment.assessmentRationale, decision.assessment.assessmentRationale);
+  assert.equal(response.decision.assessment.verifiedLiquidity, decision.assessment.verifiedLiquidity.toString());
+});
+
+test("API serialization fails closed when assessment is missing", () => {
+  const decision = { ...makeDecision("REQUIRES_REVIEW"), assessment: undefined } as unknown as StructuredDecision;
+  assert.throws(() => serializeResponse({ decision, genlayerTxId: "genlayer-tx", registryReceipt }), /missing decision\.assessment/);
 });
 
 test("a failed evaluation releases the request ID for retry", async () => {
@@ -395,7 +469,7 @@ test("durable journal resumes the same signed EVM transaction after a server res
   const journalPath = join(directory, "relayer-state.json");
   const calls: string[] = [];
   const hashes: { prepared?: Hex } = {};
-  const gateway = mockRegistryGateway({ calls, hashes });
+  const gateway = mockRegistryGateway({ calls, hashes, expectedStatus: 3 });
   const originalBroadcast = gateway.broadcastTransaction;
   const originalWait = gateway.waitForReceipt;
   let broadcastAttempts = 0;
@@ -424,7 +498,7 @@ test("durable journal resumes the same signed EVM transaction after a server res
     new FileRegistryJournalStore(journalPath),
   );
   const firstService = new GenLayerDecisionService(
-    { evaluate: async () => { evaluations += 1; return { decision: makeDecision(), txId: "genlayer-tx" }; } },
+    { evaluate: async () => { evaluations += 1; return { decision: makeDecision("REQUIRES_REVIEW"), txId: "genlayer-tx" }; } },
     firstWriter,
     undefined,
     () => now,
@@ -443,7 +517,7 @@ test("durable journal resumes the same signed EVM transaction after a server res
     () => now,
   );
   const recovered = await restartedService.evaluateAndRegister(request);
-  assert.equal(recovered.decision.status, "APPROVED");
+  assert.equal(recovered.decision.status, "REQUIRES_REVIEW");
   assert.equal(recovered.registryReceipt.transactionHash, hashes.prepared);
   assert.equal(evaluations, 1);
   assert.equal(broadcastAttempts, 2);

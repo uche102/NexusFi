@@ -2,7 +2,8 @@ import { createAccount, createClient, isSuccessful } from "genlayer-js";
 import { studionet } from "genlayer-js/chains";
 import { encodeAbiParameters, keccak256, type Address, type Hex } from "viem";
 
-export const EVALUATOR_ADDRESS = "0x1452D79AbcFf1FDc65722e66f412c5D46991b40b" as Address;
+export const EVALUATOR_ADDRESS = "0x45BEcc09DE1985DD3b6A670d8F916f10867f00B9" as Address;
+export const EVIDENCE_REGISTRY_ADDRESS = "0x6a6c95C558Ad0f79eF2D4b7832A2D90A4dC739da" as Address;
 export const GENLAYER_CHAIN_ID = 61999;
 
 export type LoanRequest = {
@@ -19,6 +20,36 @@ export type LoanRequest = {
 };
 
 export type DecisionStatus = "APPROVED" | "REJECTED" | "REQUIRES_REVIEW";
+export type RiskAssessment = {
+  riskClassification: "LOW" | "MEDIUM" | "HIGH" | "INSUFFICIENT_EVIDENCE";
+  assessmentRationale: string;
+  marketRiskFindings: string;
+  liquidityRiskFindings: string;
+  marketEvidenceStatus: "VERIFIED" | "UNAVAILABLE";
+  assessedCollateralValue: bigint;
+  verifiedCollateralAmount: bigint;
+  borrowerClaimedCollateralValue: bigint;
+  borrowerClaimedLiquidity: bigint;
+  verifiedLiquidity: bigint;
+  evidenceHash: Hex;
+  evidenceBlockHash: Hex;
+  evidenceChainId: bigint;
+  evidenceAsset: Address;
+  evidencePool: Address;
+  evidenceRegistry: Address;
+  evidenceBlockNumber: bigint;
+  evidenceBlockTimestamp: bigint;
+  evidenceObservedAt: bigint;
+  evidenceTotalSupplied: bigint;
+  evidenceTotalBorrowed: bigint;
+  evidenceTokenSupply: bigint;
+  evidenceCollateralFactorBps: bigint;
+  evidencePoolPaused: boolean;
+  evidencePoolCodeHash: Hex;
+  evidenceTokenCodeHash: Hex;
+  evidenceSources: string[];
+  evidenceFresh: boolean;
+};
 export type StructuredDecision = {
   decisionId: Hex;
   requestId: Hex;
@@ -32,6 +63,7 @@ export type StructuredDecision = {
   maxLtvBps: bigint;
   expiresAt: bigint;
   payloadHash: Hex;
+  assessment: RiskAssessment;
 };
 
 type GenLayerClient = ReturnType<typeof createClient>;
@@ -57,6 +89,13 @@ const derivationTypes = [
 const payloadTypes = [
   { type: "bytes32" }, { type: "bytes32" }, { type: "address" }, { type: "address" }, { type: "address" },
   { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint8" },
+] as const;
+const evidenceTypes = [
+  { type: "uint256" }, { type: "uint256" }, { type: "uint256" },
+  { type: "address" }, { type: "address" }, { type: "address" },
+  { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" },
+  { type: "uint256" }, { type: "uint256" }, { type: "bool" },
+  { type: "bytes32" }, { type: "bytes32" }, { type: "bytes32" },
 ] as const;
 const requestFingerprintTypes = [
   { type: "bytes32" }, { type: "address" }, { type: "address" }, { type: "address" },
@@ -165,9 +204,132 @@ function finalizedResult(value: unknown): unknown {
   throw new Error("GenLayer finalized transaction did not contain an execution result");
 }
 
+export function computeEvidenceHash(evidence: RiskAssessment): Hex {
+  return keccak256(encodeAbiParameters(evidenceTypes, [
+    evidence.evidenceChainId,
+    evidence.evidenceBlockNumber,
+    evidence.evidenceBlockTimestamp,
+    evidence.evidenceAsset,
+    evidence.evidencePool,
+    evidence.evidenceRegistry,
+    evidence.verifiedCollateralAmount,
+    evidence.evidenceTotalSupplied,
+    evidence.evidenceTotalBorrowed,
+    evidence.verifiedLiquidity,
+    evidence.evidenceTokenSupply,
+    evidence.evidenceCollateralFactorBps,
+    evidence.evidencePoolPaused,
+    evidence.evidenceBlockHash,
+    evidence.evidencePoolCodeHash,
+    evidence.evidenceTokenCodeHash,
+  ]));
+}
+
+function validateAssessment(value: unknown, request: LoanRequest, now: bigint): RiskAssessment {
+  const raw = typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+  if (!raw) throw new Error("decision assessment is missing or malformed");
+  if (
+    raw.riskClassification !== "LOW" && raw.riskClassification !== "MEDIUM" &&
+    raw.riskClassification !== "HIGH" && raw.riskClassification !== "INSUFFICIENT_EVIDENCE"
+  ) throw new Error("decision assessment has an invalid risk classification");
+  if (raw.marketEvidenceStatus !== "VERIFIED" && raw.marketEvidenceStatus !== "UNAVAILABLE") {
+    throw new Error("decision assessment has an invalid market evidence status");
+  }
+  for (const field of ["assessmentRationale", "marketRiskFindings", "liquidityRiskFindings"] as const) {
+    if (typeof raw[field] !== "string" || raw[field].length === 0 || raw[field].length > 512) {
+      throw new Error(`decision assessment ${field} is invalid`);
+    }
+  }
+  if (typeof raw.evidenceFresh !== "boolean" || typeof raw.evidencePoolPaused !== "boolean") {
+    throw new Error("decision assessment evidence flags are invalid");
+  }
+  if (!Array.isArray(raw.evidenceSources) || raw.evidenceSources.length < 2 ||
+      raw.evidenceSources.some((source) => typeof source !== "string" || source.length > 128) ||
+      new Set(raw.evidenceSources).size < 2) {
+    throw new Error("decision assessment must identify independent evidence sources");
+  }
+  const evidence: RiskAssessment = {
+    riskClassification: raw.riskClassification,
+    assessmentRationale: raw.assessmentRationale as string,
+    marketRiskFindings: raw.marketRiskFindings as string,
+    liquidityRiskFindings: raw.liquidityRiskFindings as string,
+    marketEvidenceStatus: raw.marketEvidenceStatus,
+    assessedCollateralValue: uintValue(raw.assessedCollateralValue, "assessment.assessedCollateralValue"),
+    verifiedCollateralAmount: uintValue(raw.verifiedCollateralAmount, "assessment.verifiedCollateralAmount"),
+    borrowerClaimedCollateralValue: uintValue(raw.borrowerClaimedCollateralValue, "assessment.borrowerClaimedCollateralValue"),
+    borrowerClaimedLiquidity: uintValue(raw.borrowerClaimedLiquidity, "assessment.borrowerClaimedLiquidity"),
+    verifiedLiquidity: uintValue(raw.verifiedLiquidity, "assessment.verifiedLiquidity"),
+    evidenceHash: String(raw.evidenceHash) as Hex,
+    evidenceBlockHash: String(raw.evidenceBlockHash) as Hex,
+    evidenceChainId: uintValue(raw.evidenceChainId, "assessment.evidenceChainId"),
+    evidenceAsset: String(raw.evidenceAsset) as Address,
+    evidencePool: String(raw.evidencePool) as Address,
+    evidenceRegistry: String(raw.evidenceRegistry) as Address,
+    evidenceBlockNumber: uintValue(raw.evidenceBlockNumber, "assessment.evidenceBlockNumber"),
+    evidenceBlockTimestamp: uintValue(raw.evidenceBlockTimestamp, "assessment.evidenceBlockTimestamp"),
+    evidenceObservedAt: uintValue(raw.evidenceObservedAt, "assessment.evidenceObservedAt"),
+    evidenceTotalSupplied: uintValue(raw.evidenceTotalSupplied, "assessment.evidenceTotalSupplied"),
+    evidenceTotalBorrowed: uintValue(raw.evidenceTotalBorrowed, "assessment.evidenceTotalBorrowed"),
+    evidenceTokenSupply: uintValue(raw.evidenceTokenSupply, "assessment.evidenceTokenSupply"),
+    evidenceCollateralFactorBps: uintValue(raw.evidenceCollateralFactorBps, "assessment.evidenceCollateralFactorBps"),
+    evidencePoolPaused: raw.evidencePoolPaused,
+    evidencePoolCodeHash: String(raw.evidencePoolCodeHash) as Hex,
+    evidenceTokenCodeHash: String(raw.evidenceTokenCodeHash) as Hex,
+    evidenceSources: raw.evidenceSources as string[],
+    evidenceFresh: raw.evidenceFresh,
+  };
+  for (const [field, hash] of [
+    ["evidenceHash", evidence.evidenceHash],
+    ["evidenceBlockHash", evidence.evidenceBlockHash],
+    ["evidencePoolCodeHash", evidence.evidencePoolCodeHash],
+    ["evidenceTokenCodeHash", evidence.evidenceTokenCodeHash],
+  ] as const) {
+    if (!bytes32Pattern.test(hash)) throw new Error(`decision assessment ${field} is invalid`);
+  }
+  for (const [field, address] of [
+    ["evidenceAsset", evidence.evidenceAsset],
+    ["evidencePool", evidence.evidencePool],
+    ["evidenceRegistry", evidence.evidenceRegistry],
+  ] as const) assertAddress(address, `assessment.${field}`);
+  if (
+    evidence.evidenceAsset.toLowerCase() !== request.asset.toLowerCase() ||
+    evidence.evidencePool.toLowerCase() !== request.pool.toLowerCase()
+  ) {
+    throw new Error("decision assessment evidence chain or scope mismatch");
+  }
+  const noEvidence = evidence.evidenceBlockNumber === 0n && !evidence.evidenceFresh;
+  if (
+    (noEvidence && (evidence.evidenceChainId !== 0n ||
+      evidence.evidenceBlockHash !== `0x${"00".repeat(32)}` ||
+      evidence.evidenceHash !== `0x${"00".repeat(32)}`)) ||
+    (!noEvidence && (
+      evidence.evidenceChainId !== 11155111n ||
+      evidence.evidenceRegistry.toLowerCase() !== EVIDENCE_REGISTRY_ADDRESS.toLowerCase()
+    ))
+  ) throw new Error("decision assessment evidence chain or registry mismatch");
+  if (evidence.evidenceFresh &&
+      (evidence.evidenceBlockTimestamp > now ||
+        now - evidence.evidenceBlockTimestamp > 1_800n ||
+        evidence.evidenceObservedAt < evidence.evidenceBlockTimestamp)) {
+    throw new Error("decision assessment evidence is stale");
+  }
+  if (evidence.evidenceBlockNumber > 0n) {
+    const expectedEvidenceHash = computeEvidenceHash(evidence);
+    if (expectedEvidenceHash.toLowerCase() !== evidence.evidenceHash.toLowerCase()) {
+      throw new Error("decision assessment evidence hash mismatch");
+    }
+  } else if (evidence.evidenceHash !== `0x${"00".repeat(32)}`) {
+    throw new Error("decision without evidence must use an empty evidence hash");
+  }
+  return evidence;
+}
+
 export function validateDecision(raw: unknown, request: LoanRequest, now = BigInt(Math.floor(Date.now() / 1000))): StructuredDecision {
   validateLoanRequest(request);
   const decision = asObject(raw);
+  const assessment = validateAssessment(decision.assessment, request, now);
   for (const field of [
     "decisionId", "requestId", "status", "reason", "borrower", "asset", "pool",
     "policyVersion", "maxAmount", "maxLtvBps", "expiresAt", "payloadHash",
@@ -201,15 +363,14 @@ export function validateDecision(raw: unknown, request: LoanRequest, now = BigIn
   const maxLtvBps = uintValue(decision.maxLtvBps, "maxLtvBps");
   const expiresAt = uintValue(decision.expiresAt, "expiresAt");
   if (policyVersion !== request.policy_version) throw new Error("decision policy version mismatch");
-  if (maxAmount > request.requested_amount || maxAmount > request.liquidity) throw new Error("decision amount exceeds request or liquidity");
-  if (maxLtvBps <= 0n || maxLtvBps > 10_000n || maxLtvBps > request.max_ltv_bps) {
+  if (maxAmount > request.requested_amount || maxAmount > assessment.verifiedLiquidity) throw new Error("decision amount exceeds request or independently verified liquidity");
+  if (maxLtvBps <= 0n || maxLtvBps > 10_000n || maxLtvBps > 5_000n) {
     throw new Error("decision LTV limit is invalid");
   }
-  if (status === "APPROVED" && maxAmount === 0n) throw new Error("approved decision has no authorized amount");
-  if (status !== "APPROVED" && maxAmount !== 0n) throw new Error("non-approved decision cannot authorize an amount");
-  if (status === "APPROVED" && maxAmount * 10_000n > request.collateral_value * maxLtvBps) {
-    throw new Error("approved decision exceeds the collateral LTV limit");
+  if (status === "APPROVED") {
+    throw new Error("approval is disabled until a verified market-price source is configured");
   }
+  if (maxAmount !== 0n) throw new Error("non-approved decision cannot authorize an amount");
   if (expiresAt <= now || expiresAt > request.expires_at) throw new Error("decision expiry is invalid or expired");
   if (typeof decision.decisionId !== "string" || !bytes32Pattern.test(decision.decisionId)) {
     throw new Error("invalid decision ID");
@@ -261,6 +422,7 @@ export function validateDecision(raw: unknown, request: LoanRequest, now = BigIn
     maxLtvBps,
     expiresAt,
     payloadHash: expectedPayloadHash,
+    assessment,
   };
 }
 

@@ -4,7 +4,7 @@ NexusFi is a testnet-only decentralized finance protocol prototype governed by G
 
 ## Current status
 
-Phase 1 foundation and the lending workflow are implemented and locally tested. The server-side Studionet-to-EVM bridge is wired, but has not been tested end to end against live GenLayer and EVM networks. No production deployment or real funds are supported.
+Phase 1 foundation and the lending workflow are implemented and locally tested. The server-side Studionet-to-EVM bridge targets evaluator `0x45BEcc09DE1985DD3b6A670d8F916f10867f00B9`, but live GenLayer and EVM end-to-end verification remains an operational check. No production deployment or real funds are supported.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 

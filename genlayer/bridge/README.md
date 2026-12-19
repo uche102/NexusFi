@@ -1,8 +1,16 @@
 # GenLayer risk bridge and server relayer
 
-The bridge is server-only and pins GenLayerJS to Studionet (chain ID `61999`) and evaluator `0x1452D79AbcFf1FDc65722e66f412c5D46991b40b`. It submits `evaluate`, waits for successful finalization, validates the entire returned scope/limits/status and recomputes both Solidity ABI hashes, then writes `DecisionRegistry.record()` through the configured EVM relayer. The HTTP API responds only after the registry receipt succeeds. Rejected and review-required records are persisted with their non-approving status; Solidity remains responsible for blocking their use by `borrow`.
+The bridge is server-only and pins GenLayerJS to Studionet (chain ID `61999`) and the deployed evaluator `0x45BEcc09DE1985DD3b6A670d8F916f10867f00B9`. The evaluator independently reads finalized Sepolia pool/token state from two RPC providers and asks the GenLayer model to assess protocol and liquidity risk; the validator independently repeats those reads and assessment and compares the risk classification, outcome, and evidence digest. Borrower-supplied collateral and liquidity are not used to authorize borrowing.
 
-The browser sends only a loan request to `/api/evaluate`. It never signs GenLayer or EVM transactions, receives signing credentials, or supplies a decision. All credentials are server environment variables without the `VITE_` prefix. Do not put keys in frontend `.env` files.
+The previous evaluator `0x1452D79AbcFf1FDc65722e66f412c5D46991b40b` was immutable and used the old request-field arithmetic. The bridge now targets the replacement evaluator above. Live contract behavior and finalized consensus still require explicit end-to-end verification.
+
+The bridge validates assessment provenance and evidence hashes and waits for successful GenLayer finalization before writing `DecisionRegistry.record()`. It responds only after a successful EVM receipt. Rejected and review-required records are non-borrowable in Solidity.
+
+No verified market-price source is available for the Sepolia `MockERC20` (which is unrestricted-mint test collateral). Therefore, the candidate deliberately never approves a loan: it reports unavailable market evidence and returns review/rejection with zero authorization. On-chain snapshots older than 30 minutes fail closed; this accommodates finalized-block lag but still bounds staleness. A real, independently verifiable valuation source and a policy suitable for it are prerequisites to enabling any approval.
+
+The current deployed `DecisionRegistry` trusts `RELAYER_ROLE` and does not verify GenLayer consensus proofs or evidence hashes. The bridge's key and hash checks do not make that trustless: a compromised authorized relayer can still submit a fabricated approved record directly. Closing this gap requires a migrated registry and lending pool with an independently verifiable proof/attestation mechanism. The existing deployed pool holds an immutable registry address. No Solidity checks or deployed addresses were changed here.
+
+The browser sends only a loan request to `/api/evaluate`. It never signs GenLayer or EVM transactions, receives signing credentials, or supplies a decision. All credentials are server environment variables without the `VITE_` prefix. Do not put keys in frontend `.env` files. Set the Render server's evaluator indirectly through the checked-in bridge target; set Vercel's public `VITE_GENLAYER_RISK_CONTRACT` to `0x45BEcc09DE1985DD3b6A670d8F916f10867f00B9` if the frontend environment overrides the example value.
 
 ## Local setup
 
@@ -17,4 +25,4 @@ The EVM relayer journals each finalized decision and signed registry transaction
 
 The installed APIs were verified against `genlayer-js` `2.2.0` and `viem` `2.58.10`: GenLayerJS exposes `createAccount`, `createClient`, fee estimation, `writeContract`, `waitForFinalization`, and `isSuccessful`; its installed `studionet` chain definition has ID `61999` and RPC `https://studio.genlayer.com/api`.
 
-This relayer is trusted infrastructure, not cryptographic verification of GenLayer consensus proofs. Local tests mock network clients and do not claim end-to-end live GenLayer/EVM operation.
+This relayer is trusted infrastructure, not cryptographic verification of GenLayer consensus proofs. The evaluator replacement is now referenced by the bridge, but live GenLayer validator execution, live EVM registration, and production Render/Vercel configuration remain operational verification steps.

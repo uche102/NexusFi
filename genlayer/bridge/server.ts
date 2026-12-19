@@ -91,8 +91,15 @@ export function parseLoanRequest(value: unknown): LoanRequest {
   return request;
 }
 
-function serializeResponse(result: Awaited<ReturnType<GenLayerDecisionService["evaluateAndRegister"]>>) {
+export function serializeResponse(result: Awaited<ReturnType<GenLayerDecisionService["evaluateAndRegister"]>>) {
   const decision = result.decision;
+  if (!decision.assessment || typeof decision.assessment !== "object") {
+    throw new Error("validated GenLayer decision is missing decision.assessment");
+  }
+  const assessment = Object.fromEntries(Object.entries(decision.assessment).map(([field, value]) => [
+    field,
+    typeof value === "bigint" ? value.toString() : value,
+  ]));
   return {
     decision: {
       ...decision,
@@ -100,6 +107,7 @@ function serializeResponse(result: Awaited<ReturnType<GenLayerDecisionService["e
       maxAmount: decision.maxAmount.toString(),
       maxLtvBps: decision.maxLtvBps.toString(),
       expiresAt: decision.expiresAt.toString(),
+      assessment,
     },
     genlayerTxId: result.genlayerTxId,
     registryTransactionHash: result.registryReceipt.transactionHash,

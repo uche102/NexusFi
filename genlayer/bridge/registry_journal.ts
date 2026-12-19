@@ -3,7 +3,7 @@ import { chmod, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import lockfile from "proper-lockfile";
 import type { Address, Hex } from "viem";
-import type { DecisionStatus, RegistryReceipt, StructuredDecision } from "./genlayer_bridge.js";
+import type { DecisionStatus, RegistryReceipt, RiskAssessment, StructuredDecision } from "./genlayer_bridge.js";
 
 export type RegistryJournalEntry = {
   requestFingerprint: Hex;
@@ -202,6 +202,59 @@ function parseDecision(value: Record<string, unknown>): StructuredDecision {
     }
     integers[field] = BigInt(value[field]);
   }
+  const rawAssessment = value.assessment;
+  if (!isObject(rawAssessment)) throw new Error("registry journal decision is missing its risk assessment");
+  const assessmentBigintFields = [
+    "assessedCollateralValue", "verifiedCollateralAmount", "borrowerClaimedCollateralValue",
+    "borrowerClaimedLiquidity", "verifiedLiquidity", "evidenceChainId",
+    "evidenceBlockNumber", "evidenceBlockTimestamp", "evidenceObservedAt", "evidenceTotalSupplied",
+    "evidenceTotalBorrowed", "evidenceTokenSupply", "evidenceCollateralFactorBps",
+  ] as const;
+  const assessmentIntegers: Record<(typeof assessmentBigintFields)[number], bigint> =
+    {} as Record<(typeof assessmentBigintFields)[number], bigint>;
+  for (const field of assessmentBigintFields) {
+    if (typeof rawAssessment[field] !== "string" || !/^\d+$/.test(rawAssessment[field])) {
+      throw new Error(`registry journal assessment has an invalid ${field}`);
+    }
+    assessmentIntegers[field] = BigInt(rawAssessment[field]);
+  }
+  if (
+    (rawAssessment.riskClassification !== "LOW" && rawAssessment.riskClassification !== "MEDIUM" &&
+      rawAssessment.riskClassification !== "HIGH" && rawAssessment.riskClassification !== "INSUFFICIENT_EVIDENCE") ||
+    (rawAssessment.marketEvidenceStatus !== "VERIFIED" && rawAssessment.marketEvidenceStatus !== "UNAVAILABLE") ||
+    typeof rawAssessment.assessmentRationale !== "string" ||
+    typeof rawAssessment.marketRiskFindings !== "string" ||
+    typeof rawAssessment.liquidityRiskFindings !== "string" ||
+    typeof rawAssessment.evidenceHash !== "string" ||
+    typeof rawAssessment.evidenceBlockHash !== "string" ||
+    typeof rawAssessment.evidenceAsset !== "string" ||
+    typeof rawAssessment.evidencePool !== "string" ||
+    typeof rawAssessment.evidenceRegistry !== "string" ||
+    typeof rawAssessment.evidencePoolCodeHash !== "string" ||
+    typeof rawAssessment.evidenceTokenCodeHash !== "string" ||
+    typeof rawAssessment.evidencePoolPaused !== "boolean" ||
+    typeof rawAssessment.evidenceFresh !== "boolean" ||
+    !Array.isArray(rawAssessment.evidenceSources) ||
+    rawAssessment.evidenceSources.some((source) => typeof source !== "string")
+  ) throw new Error("registry journal contains an invalid risk assessment");
+  const assessment: RiskAssessment = {
+    riskClassification: rawAssessment.riskClassification,
+    marketEvidenceStatus: rawAssessment.marketEvidenceStatus,
+    assessmentRationale: rawAssessment.assessmentRationale,
+    marketRiskFindings: rawAssessment.marketRiskFindings,
+    liquidityRiskFindings: rawAssessment.liquidityRiskFindings,
+    evidenceHash: rawAssessment.evidenceHash as Hex,
+    evidenceBlockHash: rawAssessment.evidenceBlockHash as Hex,
+    evidenceAsset: rawAssessment.evidenceAsset as Address,
+    evidencePool: rawAssessment.evidencePool as Address,
+    evidenceRegistry: rawAssessment.evidenceRegistry as Address,
+    evidencePoolCodeHash: rawAssessment.evidencePoolCodeHash as Hex,
+    evidenceTokenCodeHash: rawAssessment.evidenceTokenCodeHash as Hex,
+    evidencePoolPaused: rawAssessment.evidencePoolPaused,
+    evidenceFresh: rawAssessment.evidenceFresh,
+    evidenceSources: rawAssessment.evidenceSources as string[],
+    ...assessmentIntegers,
+  };
   return {
     decisionId: value.decisionId as Hex,
     requestId: value.requestId as Hex,
@@ -211,6 +264,7 @@ function parseDecision(value: Record<string, unknown>): StructuredDecision {
     payloadHash: value.payloadHash as Hex,
     reason: value.reason as string,
     status: value.status as DecisionStatus,
+    assessment,
     ...integers,
   };
 }
