@@ -126,7 +126,7 @@ function App() {
   } catch (error) { setDecision("failed"); setNotice(`${genlayerConfig.mode === "live" ? "GenLayer evaluation/registration" : "Local evaluation/authorization"} failed: ${messageOf(error)}`); } };
   const ltvBps = data.collateral > 0n ? (data.debt * 10000n) / data.collateral : 0n; const ltv = Number(ltvBps) * 0.01; const maxDebt = (data.collateral * data.factor) / 10000n; const capacity = maxDebt > data.debt ? maxDebt - data.debt : 0n;
 
-  return <div className="shell"><Sidebar active={active} account={account} chainId={chainId} onNavigate={setActive}/><main><header><div><p className="eyebrow">PROTOCOL OVERVIEW</p><h1>{account ? `Welcome back, ${short(account)}` : "Your financial position"}</h1><p className="muted">Single-asset lending on NexusFi</p></div>{account ? <button className="wallet" onClick={() => { setAccount(undefined); setNotice("Wallet disconnected from the application. MetaMask remains unchanged."); }}>{short(account)} <b>Disconnect</b></button> : <button className="wallet primary" onClick={connect}>Connect wallet</button>}</header>{chainId && chainId !== activeChain.id && <div className="warning">Wrong network — switch MetaMask to {activeNetworkName}, chain {activeChain.id}.</div>}{notice && <div className="notice">{notice}</div>}<section className="hero"><div><p className="eyebrow">WALLET TOKEN BALANCE</p><strong>{money(data.balance)} nUSD</strong><p className="positive">Read from {addresses.token || "unconfigured token"}</p></div><div className="decision"><span className="dot"/> GenLayer decision layer <b>{import.meta.env.VITE_GENLAYER_RISK_CONTRACT ? "Configured" : "Local adapter only"}</b></div></section>{import.meta.env.VITE_ASSESSMENT_DEMO === "true" && <AssessmentDemo/>}{active === "Overview" && <Overview data={data} ltv={ltv} capacity={capacity} faucet={localFaucet}/>} {active === "Lending" && <Lending amount={amount} setAmount={setAmount} approve={approve} action={action}/>} {active === "Borrowing" && <Borrowing account={account} amount={borrowAmount} setAmount={setBorrowAmount} requestId={requestId} decision={decision} assessment={assessment} evaluate={evaluate} action={action}/>} {active === "Transactions" && <Transactions txs={txs}/>} {active === "Decision history" && <DecisionHistory requestId={requestId} decision={decision} assessment={assessment}/>} {active === "Settings" && <Settings configured={configured} chainId={chainId}/>}</main></div>;
+  return <div className="shell"><Sidebar active={active} account={account} chainId={chainId} onNavigate={setActive}/><main><header><div><p className="eyebrow">PROTOCOL OVERVIEW</p><h1>{account ? `Welcome back, ${short(account)}` : "Your financial position"}</h1><p className="muted">Single-asset lending on NexusFi</p></div>{account ? <button className="wallet" onClick={() => { setAccount(undefined); setNotice("Wallet disconnected from the application. MetaMask remains unchanged."); }}>{short(account)} <b>Disconnect</b></button> : <button className="wallet primary" onClick={connect}>Connect wallet</button>}</header>{chainId && chainId !== activeChain.id && <div className="warning">Wrong network — switch MetaMask to {activeNetworkName}, chain {activeChain.id}.</div>}{notice && <div className="notice">{notice}</div>}<section className="hero"><div><p className="eyebrow">WALLET TOKEN BALANCE</p><strong>{money(data.balance)} nUSD</strong><p className="positive">Read from {addresses.token || "unconfigured token"}</p></div><div className="decision"><span className="dot"/> GenLayer decision layer <b>{genlayerConfig.mode === "live" ? (genlayerConfig.evaluator ? "Configured" : "Server-managed Studionet") : "Local adapter only"}</b></div></section>{import.meta.env.VITE_ASSESSMENT_DEMO === "true" && <AssessmentDemo account={account}/>}{active === "Overview" && <Overview data={data} ltv={ltv} capacity={capacity} faucet={localFaucet}/>} {active === "Lending" && <Lending amount={amount} setAmount={setAmount} approve={approve} action={action}/>} {active === "Borrowing" && <Borrowing account={account} amount={borrowAmount} setAmount={setBorrowAmount} requestId={requestId} decision={decision} assessment={assessment} evaluate={evaluate} action={action}/>} {active === "Transactions" && <Transactions txs={txs}/>} {active === "Decision history" && <DecisionHistory requestId={requestId} decision={decision} assessment={assessment}/>} {active === "Settings" && <Settings configured={configured} chainId={chainId}/>}</main></div>;
 }
 
 function Sidebar({ active, account, chainId, onNavigate }: { active: Section; account?: Address; chainId?: number; onNavigate: (section: Section) => void }) { return <aside><div className="brand"><span>N</span><div>NexusFi<small>GENLAYER PROTOCOL</small></div></div><nav>{sections.map((section) => <button className={active === section ? "active" : ""} onClick={() => onNavigate(section)} key={section}>{section}{section === "Decision history" && <em>3</em>}</button>)}</nav><div className="network"><i className={account && chainId === activeChain.id ? "online" : ""}/>{account ? short(account) : "Wallet disconnected"}<small>{chainId === activeChain.id ? `${activeNetworkName} · ${activeChain.id}` : chainId ? `Wrong network · ${chainId}` : "Connect to continue"}</small></div></aside>; }
@@ -151,18 +151,20 @@ function AssessmentDetails({ assessment }: { assessment: RiskAssessment }) {
   </div>;
 }
 
-function AssessmentDemo() {
+function AssessmentDemo({ account }: { account?: Address }) {
+  const live = import.meta.env.VITE_ASSESSMENT_DEMO_MODE !== "fixture";
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<Awaited<ReturnType<typeof evaluateLive>>>();
   const [error, setError] = useState("");
   const run = async () => {
     setLoading(true); setError(""); setResult(undefined);
     try {
-      if (!addresses.pool || !addresses.token || !addresses.registry) throw new Error("The demo server must configure the local pool, token and registry addresses.");
+      if (!addresses.pool || !addresses.token || !addresses.registry) throw new Error("The demo server must configure the pool, token and registry addresses.");
+      const borrower = (account || import.meta.env.VITE_DEMO_BORROWER || (live ? "" : "0x2222222222222222222222222222222222222222")) as Address;
+      if (!borrower) throw new Error("Set ASSESSMENT_BORROWER on the server or connect a wallet to choose the live borrower.");
       const request: LoanRequest = {
         request_id: keccak256(new TextEncoder().encode(`assessment-example:${Date.now()}:${Math.random()}`)),
-        borrower: "0x2222222222222222222222222222222222222222",
-        asset: addresses.token, pool: addresses.pool, collateral_value: 1_000n, requested_amount: 100n,
+        borrower, asset: addresses.token, pool: addresses.pool, collateral_value: 1_000n, requested_amount: 100n,
         liquidity: 500n, policy_version: 2n, max_ltv_bps: 7_500n,
         expires_at: BigInt(Math.floor(Date.now() / 1000) + 3_600),
       };
@@ -174,16 +176,16 @@ function AssessmentDemo() {
     }
   };
   return <section className="panel" data-testid="assessment-demo">
-    <div className="panelHead"><div><p className="eyebrow">REGISTERED ASSESSMENT EXAMPLE</p><h2>From GenLayer to the browser</h2></div><span className="pill">Offline demo</span></div>
-    <p className="muted">GenLayer finalization is simulated; the EVM registry is the real Solidity contract on local Hardhat. No wallet, signing keys or public transactions are needed.</p>
-    <button className="outline" onClick={run} disabled={loading}>{loading ? "Registering assessment…" : "Run assessment example"}</button>
+    <div className="panelHead"><div><p className="eyebrow">REGISTERED ASSESSMENT EXAMPLE</p><h2>From GenLayer to the browser</h2></div><span className="pill">{live ? "Real Studionet" : "Offline fixture"}</span></div>
+    <p className="muted">{live ? "This submits a real GenLayer Studionet evaluation and registers the result on Sepolia. The server signs with configured testnet accounts; testnet fees apply." : "Offline fixture only: GenLayer finalization is simulated and the registry is local Hardhat. No wallet, signing keys or public transactions are needed."}</p>
+    <button className="outline" onClick={run} disabled={loading}>{loading ? "Submitting assessment…" : live ? "Run live Studionet assessment" : "Run fixture assessment"}</button>
     {error && <p className="warning" role="alert">{error}</p>}
     {result && <div data-testid="assessment-demo-result">
-      <p className="notice">GenLayer <b data-testid="demo-status">{result.decision.status}</b> recorded on the local DecisionRegistry; the assessment was received by the browser.</p>
+      <p className="notice">GenLayer <b data-testid="demo-status">{result.decision.status}</b> recorded on the {live ? "Sepolia" : "local"} DecisionRegistry; the assessment was received by the browser.</p>
       <dl className="assessment-facts">
-        <div><dt>GenLayer transaction (fixture)</dt><dd data-testid="demo-genlayer-tx">{result.genlayerTxId}</dd></div>
-        <div><dt>Local registry transaction</dt><dd data-testid="demo-registry-tx">{result.registryTransactionHash}</dd></div>
-        <div><dt>Local registry block</dt><dd data-testid="demo-registry-block">{result.registryBlockNumber.toString()}</dd></div>
+        <div><dt>{live ? "Studionet transaction" : "GenLayer transaction (fixture)"}</dt><dd data-testid="demo-genlayer-tx">{result.genlayerTxId}</dd></div>
+        <div><dt>{live ? "Sepolia registry transaction" : "Local registry transaction"}</dt><dd data-testid="demo-registry-tx">{live ? <a href={`${sepolia.blockExplorers.default.url}/tx/${result.registryTransactionHash}`} target="_blank" rel="noreferrer">{result.registryTransactionHash}</a> : result.registryTransactionHash}</dd></div>
+        <div><dt>{live ? "Sepolia registry block" : "Local registry block"}</dt><dd data-testid="demo-registry-block">{result.registryBlockNumber.toString()}</dd></div>
       </dl>
       <AssessmentDetails assessment={result.decision.assessment}/>
     </div>}

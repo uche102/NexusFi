@@ -2,7 +2,7 @@
 
 The bridge is server-only and pins GenLayerJS to Studionet (chain ID `61999`) and the deployed evaluator `0x45BEcc09DE1985DD3b6A670d8F916f10867f00B9`. The evaluator independently reads finalized Sepolia pool/token state from two RPC providers and asks the GenLayer model to assess protocol and liquidity risk; the validator independently repeats those reads and assessment and compares the risk classification, outcome, and evidence digest. Borrower-supplied collateral and liquidity are not used to authorize borrowing.
 
-The previous evaluator `0x1452D79AbcFf1FDc65722e66f412c5D46991b40b` was immutable and used the old request-field arithmetic. The bridge now targets the replacement evaluator above. Live contract behavior and finalized consensus still require explicit end-to-end verification.
+The previous evaluator `0x1452D79AbcFf1FDc65722e66f412c5D46991b40b` was immutable and used the old request-field arithmetic. The bridge now targets the replacement evaluator above. The bridge and live assessment demo use real GenLayer; live contract behavior and finalized consensus still require explicit end-to-end verification with funded testnet accounts.
 
 The bridge validates assessment provenance and evidence hashes and waits for successful GenLayer finalization before writing `DecisionRegistry.record()`. It reads the contract return from the Studio leader receipt (the top-level `result` can be a numeric consensus code), accepts the immutable evaluator's flat assessment fields, and normalizes them to `decision.assessment`. The current Python source emits that nested field as well as the legacy flat fields. The service rejects a missing assessment before registry registration, and the API serializes the full assessment only after a successful EVM receipt. Rejected and review-required records are non-borrowable in Solidity.
 
@@ -14,7 +14,7 @@ The browser sends only a loan request to `/api/evaluate`. It never signs GenLaye
 
 ## Local setup
 
-1. Configure the root `.env` using `.env.example`. `GENLAYER_NETWORK` must be `studionet`; provide `GENLAYER_ACCOUNT_PRIVATE_KEY`, `RELAYER_PRIVATE_KEY`, matching `RELAYER_ADDRESS`, EVM RPC/chain, deployed registry/pool/token addresses, and `RELAYER_STATE_PATH`. `GENLAYER_RPC_URL` must be the Studionet endpoint.
+1. Configure the root `.env` using `.env.example`. `GENLAYER_NETWORK` must be `studionet`; provide `GENLAYER_ACCOUNT_PRIVATE_KEY`, `RELAYER_PRIVATE_KEY`, matching `RELAYER_ADDRESS`, EVM RPC/chain, deployed registry/pool/token addresses, and `RELAYER_STATE_PATH`. `GENLAYER_RPC_URL` must be the Studionet endpoint. The example defaults to Sepolia (`11155111`); for a separate local EVM setup, change `EVM_CHAIN_ID` to `31337`, `EVM_RPC_URL` to `http://127.0.0.1:8545`, and the addresses to your local deployment. The explicit live assessment demo requires the evaluator's pinned Sepolia addresses, not local addresses.
 2. Ensure the relayer address has `RELAYER_ROLE` on the configured registry. The API checks this before each write and fails explicitly if it is missing. For the local deployment script, set `RELAYER_ADDRESS` before running `npm run deploy:local`; for an existing registry, have its admin grant the role separately. The bridge never grants roles or deploys contracts.
 3. Configure the frontend's public `VITE_LENDING_POOL_ADDRESS`, `VITE_DECISION_REGISTRY_ADDRESS`, `VITE_TOKEN_ADDRESS`, `VITE_GENLAYER_RISK_CONTRACT`, and `VITE_RISK_API_URL=/api/evaluate` in `frontend/.env.local`. Vite proxies `/api` to the local bridge; for Vercel or another separately hosted frontend, set this value to the deployed risk API URL.
 4. Start the server with `npm run server:genlayer` and the existing Vite app with `cd frontend && npm run dev`.
@@ -29,4 +29,4 @@ This relayer is trusted infrastructure, not cryptographic verification of GenLay
 
 ## Reproducible browser example
 
-See [the registered assessment browser example](../../docs/ASSESSMENT_DEMO.md). It runs the real API, bridge validation, and Solidity registry on local Hardhat with a simulated GenLayer receipt, then checks that the same assessment reaches the browser. Run `npm run demo:assessment` to inspect it manually or `npm run test:assessment` to run the automated Chromium test.
+See [the registered assessment browser example](../../docs/ASSESSMENT_DEMO.md). `npm run demo:assessment` defaults to real Studionet and Sepolia; `npm run test:assessment:live` is an explicit, public-transaction Chromium test that verifies the finalized GenLayer transaction and Sepolia registry record. Both require funded testnet accounts and fail if configuration is missing. Use `npm run demo:assessment:fixture` or `npm run test:assessment` only for the explicitly labeled offline fixture with simulated GenLayer and local Hardhat.

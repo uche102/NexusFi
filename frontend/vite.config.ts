@@ -10,6 +10,8 @@ export default defineConfig({
       "/api": {
         target: process.env.RISK_API_PROXY_TARGET || "http://127.0.0.1:8787",
         changeOrigin: true,
+        timeout: 900_000,
+        proxyTimeout: 900_000,
       },
     },
   },

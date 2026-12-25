@@ -57,7 +57,7 @@ export async function createAssessmentFixture() {
     getChainId: async () => GENLAYER_CHAIN_ID,
     getContractSchema: async (address) => {
       if (address !== EVALUATOR_ADDRESS) throw new Error("unexpected fixture evaluator");
-      return {} as never;
+      return { methods: { evaluate: {} } } as never;
     },
     estimateTransactionFeesForWrite: async () => ({ distribution: {} as never, feeValue: 0n }) as never,
     writeContract: async (write) => {

@@ -8,9 +8,11 @@
     "deploy:local": "hardhat run scripts/deploy.ts --network localhost",
     "deploy:sepolia": "hardhat run scripts/deploy-sepolia.ts --network sepolia",
     "server:genlayer": "tsx genlayer/bridge/server.ts",
-    "test:bridge": "tsx --test genlayer/bridge/genlayer_bridge.test.ts",
+    "test:bridge": "tsx --test genlayer/bridge/genlayer_bridge.test.ts genlayer/bridge/assessment_demo.test.ts",
     "demo:assessment": "tsx scripts/assessment-demo.ts",
-    "test:assessment": "tsx --test genlayer/bridge/assessment_browser.test.ts"
+    "demo:assessment:fixture": "tsx scripts/assessment-demo.ts --fixture",
+    "test:assessment": "tsx --test genlayer/bridge/assessment_browser.test.ts",
+    "test:assessment:live": "tsx --test genlayer/bridge/assessment_live.test.ts"
   },
   "dependencies": {
     "@openzeppelin/contracts": "^5.0.2",

@@ -5,6 +5,8 @@ import { encodeAbiParameters, keccak256, type Address, type Hex } from "viem";
 
 export const EVALUATOR_ADDRESS = "0x45BEcc09DE1985DD3b6A670d8F916f10867f00B9" as Address;
 export const EVIDENCE_REGISTRY_ADDRESS = "0x6a6c95C558Ad0f79eF2D4b7832A2D90A4dC739da" as Address;
+export const EVIDENCE_POOL_ADDRESS = "0x6b60a2639ff260ebcefb0b708685c73589e89456" as Address;
+export const EVIDENCE_ASSET_ADDRESS = "0x1d39fd383419cd6fa2713137945329b6e6e1f236" as Address;
 export const GENLAYER_CHAIN_ID = 61999;
 
 export type LoanRequest = {
@@ -565,11 +567,15 @@ export type BridgeOptions = {
   accountPrivateKey?: Hex;
   client?: GenLayerGateway;
   now?: () => bigint;
+  finalizationIntervalMs?: number;
+  finalizationRetries?: number;
 };
 
 export class GenLayerRiskBridge {
   private readonly client: GenLayerGateway;
   private readonly now: () => bigint;
+  private readonly finalizationIntervalMs: number;
+  private readonly finalizationRetries: number;
 
   constructor(options: BridgeOptions) {
     if (studionet.id !== GENLAYER_CHAIN_ID) throw new Error(`Installed GenLayerJS Studionet ID mismatch: expected ${GENLAYER_CHAIN_ID}, received ${studionet.id}`);
@@ -581,6 +587,9 @@ export class GenLayerRiskBridge {
       account: createAccount(options.accountPrivateKey),
     });
     this.now = options.now ?? (() => BigInt(Math.floor(Date.now() / 1000)));
+    this.finalizationIntervalMs = options.finalizationIntervalMs ?? 3_000;
+    this.finalizationRetries = options.finalizationRetries ?? 120;
+    if (!Number.isInteger(this.finalizationIntervalMs) || this.finalizationIntervalMs < 1 || !Number.isInteger(this.finalizationRetries) || this.finalizationRetries < 0) throw new Error("GenLayer finalization interval and retries must be positive integers (retries may be zero)");
   }
 
   async evaluate(request: LoanRequest): Promise<{ decision: StructuredDecision; txId: string }> {
@@ -588,7 +597,7 @@ export class GenLayerRiskBridge {
     const chainId = await this.client.getChainId();
     if (chainId !== GENLAYER_CHAIN_ID) throw new Error(`GenLayer RPC chain ID mismatch: expected ${GENLAYER_CHAIN_ID}, received ${chainId}`);
     const schema = await this.client.getContractSchema(EVALUATOR_ADDRESS);
-    if (!schema) throw new Error("Unable to retrieve the deployed Studionet evaluator schema");
+    if (!schema?.methods?.evaluate) throw new Error("Unable to retrieve the deployed Studionet evaluator evaluate schema");
     const args = [{
       request_id: request.request_id,
       borrower: request.borrower,
@@ -615,6 +624,8 @@ export class GenLayerRiskBridge {
     const finalized = await this.client.waitForFinalization({
       hash: txId as Parameters<GenLayerClient["waitForFinalization"]>[0]["hash"],
       fullTransaction: true,
+      interval: this.finalizationIntervalMs,
+      retries: this.finalizationRetries,
     });
     return {
       decision: validateDecision(finalizedResult(finalized), request, this.now()),

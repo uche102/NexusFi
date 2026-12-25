@@ -183,7 +183,7 @@ function mockGateway(response: unknown, calls: string[] = []): GenLayerGateway {
     getContractSchema: async (address) => {
       calls.push("schema");
       assert.equal(address, EVALUATOR_ADDRESS);
-      return {} as never;
+      return { methods: { evaluate: {} } } as never;
     },
     estimateTransactionFeesForWrite: async (write) => {
       calls.push("estimate");
@@ -195,8 +195,11 @@ function mockGateway(response: unknown, calls: string[] = []): GenLayerGateway {
       assert.equal(write.address, EVALUATOR_ADDRESS);
       return dummyHash;
     },
-    waitForFinalization: async () => {
+    waitForFinalization: async (options) => {
       calls.push("finalize");
+      assert.equal(options.fullTransaction, true);
+      assert.equal(options.interval, 3_000);
+      assert.equal(options.retries, 120);
       return response as never;
     },
   } as GenLayerGateway;
@@ -277,6 +280,15 @@ test("finalized insufficient-evidence assessment is registered as non-borrowable
   assert.equal(result.decision.status, "REQUIRES_REVIEW");
   assert.equal(result.registryReceipt.transactionHash, dummyHash);
   assert.deepEqual(calls, ["chain", "schema", "estimate", "write", "finalize", "registry"]);
+});
+
+test("bridge refuses an evaluator schema without evaluate before any transaction", async () => {
+  const calls: string[] = [];
+  const client = mockGateway(finalized(makeDecision()), calls);
+  client.getContractSchema = async () => { calls.push("schema"); return { methods: {} } as never; };
+  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client, now: () => now });
+  await assert.rejects(bridge.evaluate(request), /deployed Studionet evaluator evaluate schema/);
+  assert.deepEqual(calls, ["chain", "schema"]);
 });
 
 test("flat immutable evaluator assessments are normalized for the browser", () => {

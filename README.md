@@ -4,7 +4,7 @@ NexusFi is a testnet-only decentralized finance protocol prototype governed by G
 
 ## Current status
 
-Phase 1 foundation and the lending workflow are implemented and locally tested. The server-side Studionet-to-EVM bridge targets evaluator `0x45BEcc09DE1985DD3b6A670d8F916f10867f00B9`, but live GenLayer and EVM end-to-end verification remains an operational check. No production deployment or real funds are supported.
+Phase 1 foundation and the lending workflow are implemented and locally tested. The server-side bridge targets real Studionet evaluator `0x45BEcc09DE1985DD3b6A670d8F916f10867f00B9`. The assessment example defaults to real Studionet and Sepolia; live end-to-end verification still requires configured, funded testnet accounts. No production deployment or real funds are supported.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), and the [registered assessment browser example](docs/ASSESSMENT_DEMO.md).
 
@@ -26,7 +26,7 @@ For the local frontend, set `VITE_EVM_NETWORK=local` and `VITE_EVM_RPC_URL=http:
 
 ## Registered assessment browser example
 
-Run `npm ci`, `npm --prefix frontend ci`, then `npm run demo:assessment`. Open `http://localhost:5173` and click **Run assessment example**. It uses a simulated GenLayer finalization and a real local Hardhat `DecisionRegistry`, then displays the registered assessment in the browser without a wallet or public transactions. `npm run test:assessment` runs the same flow in headless Chromium and checks the API, rendered assessment, and on-chain record. See [the example guide](docs/ASSESSMENT_DEMO.md) for details and limitations.
+Run `npm ci`, `npm --prefix frontend ci`, configure the server variables in `.env.example`, then run `npm run demo:assessment`. Open `http://localhost:5173` and click **Run live Studionet assessment**. It submits to real Studionet and registers on Sepolia, then displays the assessment and transaction hashes; missing credentials fail explicitly, without a fixture fallback. `npm run test:assessment:live` is an opt-in browser test that also checks the public transaction and registry record. For offline regression only, use `npm run demo:assessment:fixture` or `npm run test:assessment`: these explicitly simulate GenLayer and use local Hardhat. See [the example guide](docs/ASSESSMENT_DEMO.md) for configuration, fees and limitations.
 
 ## Workspace
 

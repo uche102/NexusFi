@@ -182,7 +182,7 @@ export function createRiskApiServer(service: GenLayerDecisionService, allowedOri
   });
 }
 
-function serviceFromEnvironment(): GenLayerDecisionService {
+export function serviceFromEnvironment(): GenLayerDecisionService {
   const network = requiredEnv("GENLAYER_NETWORK");
   if (network !== "studionet" || studionet.id !== GENLAYER_CHAIN_ID) {
     throw new Error(`GenLayer network must be Studionet with chain ID ${GENLAYER_CHAIN_ID}`);

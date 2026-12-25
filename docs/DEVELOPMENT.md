@@ -22,7 +22,7 @@ npm run deploy:local
 
 For the GenLayer-to-EVM bridge, configure server-only keys and addresses in the root `.env` and public `VITE_*` values in `frontend/.env.local`. Never put private keys in the frontend environment. See [the bridge README](../genlayer/bridge/README.md) for role provisioning and the local API command.
 
-The bridge unit tests use mocked network clients and do not send public transactions. `npm run test:assessment` runs a headless Chromium example against the real local Hardhat registry and a simulated GenLayer receipt; see [the example guide](ASSESSMENT_DEMO.md). End-to-end live consensus and EVM registration still require an explicitly configured server, funded accounts, and an authorized relayer.
+The bridge unit tests use mocked network clients and do not send public transactions. `npm run test:assessment` runs a headless Chromium example against the real local Hardhat registry and a simulated GenLayer receipt. `npm run demo:assessment` defaults to real Studionet and Sepolia; `npm run test:assessment:live` is the opt-in live browser verification and submits public testnet transactions. See [the example guide](ASSESSMENT_DEMO.md). End-to-end live consensus and EVM registration still require an explicitly configured server, funded accounts, and an authorized relayer.
 
 Never put a real private key in frontend variables. Use test accounts and test networks only.
 
@@ -50,6 +50,6 @@ NEXUS_TOKEN_ADDRESS=<verified token address>
 RELAYER_ADDRESS=<address granted RELAYER_ROLE>
 ```
 
-The frontend defaults to Sepolia, but its contract-address values remain intentionally blank until verified addresses are available. For the local frontend, set `VITE_EVM_NETWORK=local` and `VITE_EVM_RPC_URL=http://127.0.0.1:8545` in `frontend/.env.local`. No contract addresses are prefilled.
+The frontend defaults to Sepolia, but its EVM contract-address values remain intentionally blank until verified addresses are available. The live assessment example instead explicitly requires the evaluator's pinned Sepolia addresses listed in [the example guide](ASSESSMENT_DEMO.md). For the local frontend, set `VITE_EVM_NETWORK=local` and `VITE_EVM_RPC_URL=http://127.0.0.1:8545` in `frontend/.env.local`, and use your local contract addresses. The backend example defaults to Sepolia; for local EVM registration, override `EVM_CHAIN_ID=31337`, `EVM_RPC_URL=http://127.0.0.1:8545` and the backend EVM addresses. The GenLayer bridge still targets Studionet unless explicitly replaced by the offline fixture.
 
 **Test-token warning:** `MockERC20.mint` is intentionally unrestricted. The token is for Sepolia demonstration only and must not represent or back real assets. The pool is also an equal-unit demonstration with no production price oracle or interest model.
