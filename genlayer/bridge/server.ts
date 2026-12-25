@@ -8,6 +8,7 @@ import {
   GENLAYER_CHAIN_ID,
   GenLayerDecisionService,
   GenLayerRiskBridge,
+  requireDecisionAssessment,
   validateLoanRequest,
   type LoanRequest,
 } from "./genlayer_bridge.js";
@@ -93,10 +94,8 @@ export function parseLoanRequest(value: unknown): LoanRequest {
 
 export function serializeResponse(result: Awaited<ReturnType<GenLayerDecisionService["evaluateAndRegister"]>>) {
   const decision = result.decision;
-  if (!decision.assessment || typeof decision.assessment !== "object") {
-    throw new Error("validated GenLayer decision is missing decision.assessment");
-  }
-  const assessment = Object.fromEntries(Object.entries(decision.assessment).map(([field, value]) => [
+  const validatedAssessment = requireDecisionAssessment(decision);
+  const assessment = Object.fromEntries(Object.entries(validatedAssessment).map(([field, value]) => [
     field,
     typeof value === "bigint" ? value.toString() : value,
   ]));
@@ -183,7 +182,7 @@ export function createRiskApiServer(service: GenLayerDecisionService, allowedOri
   });
 }
 
-function serviceFromEnvironment(): GenLayerDecisionService {
+export function serviceFromEnvironment(): GenLayerDecisionService {
   const network = requiredEnv("GENLAYER_NETWORK");
   if (network !== "studionet" || studionet.id !== GENLAYER_CHAIN_ID) {
     throw new Error(`GenLayer network must be Studionet with chain ID ${GENLAYER_CHAIN_ID}`);

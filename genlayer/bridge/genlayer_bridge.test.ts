@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { abi, decodeLocalnetTransaction } from "genlayer-js";
 import {
   EVALUATOR_ADDRESS,
   EVIDENCE_REGISTRY_ADDRESS,
@@ -158,6 +159,21 @@ function finalized(decision: StructuredDecision) {
   };
 }
 
+function flatDecision(decision: StructuredDecision) {
+  const { assessment, ...fields } = decision;
+  return { ...fields, ...assessment };
+}
+
+function studioReceipt(decision: unknown, decoded = true) {
+  const json = JSON.stringify(decision, (_key, value) => typeof value === "bigint" ? value.toString() : value);
+  const raw = Buffer.concat([Buffer.from([0]), Buffer.from(abi.calldata.encode(json))]).toString("base64");
+  const receipt = {
+    status: 7, statusName: "FINALIZED", result: 1, txExecutionResult: 1, txExecutionResultName: "FINISHED_WITH_RETURN",
+    data: {}, consensus_data: { final: true, leader_receipt: [{ execution_result: "SUCCESS", result: raw }] },
+  };
+  return decoded ? decodeLocalnetTransaction(receipt as never) : receipt;
+}
+
 function mockGateway(response: unknown, calls: string[] = []): GenLayerGateway {
   return {
     getChainId: async () => {
@@ -167,7 +183,7 @@ function mockGateway(response: unknown, calls: string[] = []): GenLayerGateway {
     getContractSchema: async (address) => {
       calls.push("schema");
       assert.equal(address, EVALUATOR_ADDRESS);
-      return {} as never;
+      return { methods: { evaluate: {} } } as never;
     },
     estimateTransactionFeesForWrite: async (write) => {
       calls.push("estimate");
@@ -179,8 +195,11 @@ function mockGateway(response: unknown, calls: string[] = []): GenLayerGateway {
       assert.equal(write.address, EVALUATOR_ADDRESS);
       return dummyHash;
     },
-    waitForFinalization: async () => {
+    waitForFinalization: async (options) => {
       calls.push("finalize");
+      assert.equal(options.fullTransaction, true);
+      assert.equal(options.interval, 3_000);
+      assert.equal(options.retries, 120);
       return response as never;
     },
   } as GenLayerGateway;
@@ -261,6 +280,76 @@ test("finalized insufficient-evidence assessment is registered as non-borrowable
   assert.equal(result.decision.status, "REQUIRES_REVIEW");
   assert.equal(result.registryReceipt.transactionHash, dummyHash);
   assert.deepEqual(calls, ["chain", "schema", "estimate", "write", "finalize", "registry"]);
+});
+
+test("bridge refuses an evaluator schema without evaluate before any transaction", async () => {
+  const calls: string[] = [];
+  const client = mockGateway(finalized(makeDecision()), calls);
+  client.getContractSchema = async () => { calls.push("schema"); return { methods: {} } as never; };
+  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client, now: () => now });
+  await assert.rejects(bridge.evaluate(request), /deployed Studionet evaluator evaluate schema/);
+  assert.deepEqual(calls, ["chain", "schema"]);
+});
+
+test("flat immutable evaluator assessments are normalized for the browser", () => {
+  const decision = makeDecision("REQUIRES_REVIEW");
+  const flat = flatDecision(decision);
+  assert.equal("assessment" in flat, false);
+  assert.deepEqual(validateDecision(flat, request, now).assessment, decision.assessment);
+  assert.deepEqual(validateDecision({ ...flat, assessment: decision.assessment }, request, now).assessment, decision.assessment);
+  assert.throws(() => validateDecision({ ...flat, assessment: null }, request, now), /assessment is missing or malformed/);
+});
+
+test("Studio leader receipt returns the flat assessment when the top-level result is a consensus code", async () => {
+  const decision = makeDecision("REQUIRES_REVIEW");
+  for (const decoded of [true, false]) {
+    const receipt = studioReceipt(flatDecision(decision), decoded);
+    const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client: mockGateway(receipt), now: () => now });
+    assert.deepEqual((await bridge.evaluate(request)).decision.assessment, decision.assessment);
+  }
+});
+
+test("Studio raw calldata is decoded when readable output is unavailable", async () => {
+  const decision = makeDecision("REQUIRES_REVIEW");
+  const receipt = studioReceipt(flatDecision(decision)) as unknown as { consensus_data: { leader_receipt: Array<{ result: { payload: { readable?: string } } }> } };
+  delete receipt.consensus_data.leader_receipt[0].result.payload.readable;
+  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client: mockGateway(receipt), now: () => now });
+  assert.deepEqual((await bridge.evaluate(request)).decision.assessment, decision.assessment);
+});
+
+test("Studio snake-case status and execution fields are recognized", async () => {
+  const decision = makeDecision("REQUIRES_REVIEW");
+  const receipt = studioReceipt(decision);
+  const { statusName, txExecutionResultName, status, txExecutionResult, ...rest } = receipt as Record<string, unknown>;
+  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client: mockGateway({
+    ...rest, status_name: statusName, tx_execution_result_name: txExecutionResultName,
+  }), now: () => now });
+  assert.deepEqual((await bridge.evaluate(request)).decision.assessment, decision.assessment);
+});
+
+test("a finalized Studio receipt can confirm execution from its latest successful leader", async () => {
+  const decision = makeDecision("REQUIRES_REVIEW");
+  const receipt = studioReceipt(flatDecision(decision));
+  const { txExecutionResult, txExecutionResultName, ...rest } = receipt as Record<string, unknown>;
+  const bridge = new GenLayerRiskBridge({ endpoint: "https://studio.genlayer.com/api", client: mockGateway(rest), now: () => now });
+  assert.deepEqual((await bridge.evaluate(request)).decision.assessment, decision.assessment);
+});
+
+test("a missing assessment is rejected before registry registration", async () => {
+  let registrations = 0;
+  const decision = { ...makeDecision("REQUIRES_REVIEW"), assessment: undefined } as unknown as StructuredDecision;
+  const service = new GenLayerDecisionService(
+    { evaluate: async () => ({ decision, txId: "genlayer-tx" }) },
+    { register: async () => { registrations += 1; return registryReceipt; } },
+  );
+  await assert.rejects(service.evaluateAndRegister(request), /missing decision\.assessment/);
+  const incomplete = { ...makeDecision("REQUIRES_REVIEW"), assessment: {} } as unknown as StructuredDecision;
+  const incompleteService = new GenLayerDecisionService(
+    { evaluate: async () => ({ decision: incomplete, txId: "genlayer-tx" }) },
+    { register: async () => { registrations += 1; return registryReceipt; } },
+  );
+  await assert.rejects(incompleteService.evaluateAndRegister(request), /incomplete decision\.assessment/);
+  assert.equal(registrations, 0);
 });
 
 test("failed GenLayer execution is never sent to the EVM registry", async () => {
@@ -394,6 +483,8 @@ test("API serialization preserves the finalized validated assessment", () => {
 test("API serialization fails closed when assessment is missing", () => {
   const decision = { ...makeDecision("REQUIRES_REVIEW"), assessment: undefined } as unknown as StructuredDecision;
   assert.throws(() => serializeResponse({ decision, genlayerTxId: "genlayer-tx", registryReceipt }), /missing decision\.assessment/);
+  const incomplete = { ...makeDecision("REQUIRES_REVIEW"), assessment: {} } as unknown as StructuredDecision;
+  assert.throws(() => serializeResponse({ decision: incomplete, genlayerTxId: "genlayer-tx", registryReceipt }), /incomplete decision\.assessment/);
 });
 
 test("a failed evaluation releases the request ID for retry", async () => {

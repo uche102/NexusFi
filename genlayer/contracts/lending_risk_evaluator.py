@@ -283,6 +283,12 @@ class LendingRiskEvaluator(gl.Contract):
         assessment = gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
         status = assessment["status"]
         approved_amount = assessment["maxAmount"]
+        # Keep the legacy flat fields for existing consumers, and expose the same
+        # assessment under the nested key used by the bridge and browser.
+        assessment["assessment"] = {
+            key: value for key, value in assessment.items()
+            if key not in ("status", "maxAmount")
+        }
         policy = policy_version if policy_version is not None else 0
         ltv = _MAX_POLICY_LTV_BPS
         expiry = expires_at if expires_at is not None else 0

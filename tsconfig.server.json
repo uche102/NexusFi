@@ -9,5 +9,5 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["genlayer/bridge/**/*.ts"]
+  "include": ["genlayer/bridge/**/*.ts", "scripts/assessment-demo.ts"]
 }
