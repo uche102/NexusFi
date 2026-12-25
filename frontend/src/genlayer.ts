@@ -13,6 +13,24 @@ export type RiskAssessment = {
   borrowerClaimedCollateralValue: bigint;
   borrowerClaimedLiquidity: bigint;
   verifiedLiquidity: bigint;
+  evidenceHash: Hex;
+  evidenceBlockHash: Hex;
+  evidenceChainId: bigint;
+  evidenceAsset: Address;
+  evidencePool: Address;
+  evidenceRegistry: Address;
+  evidenceBlockNumber: bigint;
+  evidenceBlockTimestamp: bigint;
+  evidenceObservedAt: bigint;
+  evidenceTotalSupplied: bigint;
+  evidenceTotalBorrowed: bigint;
+  evidenceTokenSupply: bigint;
+  evidenceCollateralFactorBps: bigint;
+  evidencePoolPaused: boolean;
+  evidencePoolCodeHash: Hex;
+  evidenceTokenCodeHash: Hex;
+  evidenceSources: string[];
+  evidenceFresh: boolean;
 };
 export type LoanRequest = {
   request_id: string;
@@ -61,6 +79,11 @@ function objectValue(value: unknown): Record<string, unknown> {
 function bigintValue(value: unknown, field: string): bigint {
   if (typeof value !== "string" || value.length > 78 || !/^\d+$/.test(value)) throw new Error(`Risk API decision ${field} is invalid`);
   return BigInt(value);
+}
+
+function hexValue(value: unknown, pattern: RegExp, field: string): Hex {
+  if (typeof value !== "string" || !pattern.test(value)) throw new Error(`Risk API decision.assessment.${field} is invalid`);
+  return value as Hex;
 }
 
 export async function evaluateLive(request: LoanRequest): Promise<{
@@ -112,6 +135,14 @@ export async function evaluateLive(request: LoanRequest): Promise<{
       throw new Error(`Risk API decision.assessment.${field} is missing or invalid`);
     }
   }
+  if (typeof rawAssessment.evidenceFresh !== "boolean" || typeof rawAssessment.evidencePoolPaused !== "boolean") {
+    throw new Error("Risk API decision.assessment evidence flags are invalid");
+  }
+  if (!Array.isArray(rawAssessment.evidenceSources) || rawAssessment.evidenceSources.length < 2 ||
+      rawAssessment.evidenceSources.some((source) => typeof source !== "string" || !source.length || source.length > 128) ||
+      new Set(rawAssessment.evidenceSources).size < 2) {
+    throw new Error("Risk API decision.assessment must identify independent evidence sources");
+  }
   const decision: StructuredDecision = {
     decisionId: String(rawDecision.decisionId) as Hex,
     requestId: String(rawDecision.requestId) as Hex,
@@ -136,6 +167,24 @@ export async function evaluateLive(request: LoanRequest): Promise<{
       borrowerClaimedCollateralValue: bigintValue(rawAssessment.borrowerClaimedCollateralValue, "assessment.borrowerClaimedCollateralValue"),
       borrowerClaimedLiquidity: bigintValue(rawAssessment.borrowerClaimedLiquidity, "assessment.borrowerClaimedLiquidity"),
       verifiedLiquidity: bigintValue(rawAssessment.verifiedLiquidity, "assessment.verifiedLiquidity"),
+      evidenceHash: hexValue(rawAssessment.evidenceHash, bytes32Pattern, "evidenceHash"),
+      evidenceBlockHash: hexValue(rawAssessment.evidenceBlockHash, bytes32Pattern, "evidenceBlockHash"),
+      evidenceChainId: bigintValue(rawAssessment.evidenceChainId, "assessment.evidenceChainId"),
+      evidenceAsset: hexValue(rawAssessment.evidenceAsset, addressPattern, "evidenceAsset") as Address,
+      evidencePool: hexValue(rawAssessment.evidencePool, addressPattern, "evidencePool") as Address,
+      evidenceRegistry: hexValue(rawAssessment.evidenceRegistry, addressPattern, "evidenceRegistry") as Address,
+      evidenceBlockNumber: bigintValue(rawAssessment.evidenceBlockNumber, "assessment.evidenceBlockNumber"),
+      evidenceBlockTimestamp: bigintValue(rawAssessment.evidenceBlockTimestamp, "assessment.evidenceBlockTimestamp"),
+      evidenceObservedAt: bigintValue(rawAssessment.evidenceObservedAt, "assessment.evidenceObservedAt"),
+      evidenceTotalSupplied: bigintValue(rawAssessment.evidenceTotalSupplied, "assessment.evidenceTotalSupplied"),
+      evidenceTotalBorrowed: bigintValue(rawAssessment.evidenceTotalBorrowed, "assessment.evidenceTotalBorrowed"),
+      evidenceTokenSupply: bigintValue(rawAssessment.evidenceTokenSupply, "assessment.evidenceTokenSupply"),
+      evidenceCollateralFactorBps: bigintValue(rawAssessment.evidenceCollateralFactorBps, "assessment.evidenceCollateralFactorBps"),
+      evidencePoolPaused: rawAssessment.evidencePoolPaused,
+      evidencePoolCodeHash: hexValue(rawAssessment.evidencePoolCodeHash, bytes32Pattern, "evidencePoolCodeHash"),
+      evidenceTokenCodeHash: hexValue(rawAssessment.evidenceTokenCodeHash, bytes32Pattern, "evidenceTokenCodeHash"),
+      evidenceSources: rawAssessment.evidenceSources as string[],
+      evidenceFresh: rawAssessment.evidenceFresh,
     },
   };
   if (!bytes32Pattern.test(decision.decisionId) || !bytes32Pattern.test(decision.requestId) ||

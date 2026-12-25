@@ -1,5 +1,6 @@
-import { createAccount, createClient, isSuccessful } from "genlayer-js";
+import { abi, createAccount, createClient, isSuccessful } from "genlayer-js";
 import { studionet } from "genlayer-js/chains";
+import { ExecutionResult, TransactionStatus, executionResultNumberToName, transactionsStatusNumberToName } from "genlayer-js/types";
 import { encodeAbiParameters, keccak256, type Address, type Hex } from "viem";
 
 export const EVALUATOR_ADDRESS = "0x45BEcc09DE1985DD3b6A670d8F916f10867f00B9" as Address;
@@ -82,6 +83,14 @@ export type RegistryWriter = {
 const addressPattern = /^0x[0-9a-fA-F]{40}$/;
 const bytes32Pattern = /^0x[0-9a-fA-F]{64}$/;
 const uint256Max = (1n << 256n) - 1n;
+const assessmentFields = [
+  "riskClassification", "assessmentRationale", "marketRiskFindings", "liquidityRiskFindings", "marketEvidenceStatus",
+  "assessedCollateralValue", "verifiedCollateralAmount", "borrowerClaimedCollateralValue", "borrowerClaimedLiquidity",
+  "verifiedLiquidity", "evidenceHash", "evidenceBlockHash", "evidenceChainId", "evidenceAsset", "evidencePool",
+  "evidenceRegistry", "evidenceBlockNumber", "evidenceBlockTimestamp", "evidenceObservedAt", "evidenceTotalSupplied",
+  "evidenceTotalBorrowed", "evidenceTokenSupply", "evidenceCollateralFactorBps", "evidencePoolPaused",
+  "evidencePoolCodeHash", "evidenceTokenCodeHash", "evidenceSources", "evidenceFresh",
+] as const;
 const derivationTypes = [
   { type: "bytes32" }, { type: "address" }, { type: "address" }, { type: "address" },
   { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint8" },
@@ -153,6 +162,15 @@ export function validateLoanRequest(request: LoanRequest): void {
   }
 }
 
+function plainValue(value: unknown): unknown {
+  if (value instanceof Map) return Object.fromEntries([...value].map(([key, entry]) => [key, plainValue(entry)]));
+  if (Array.isArray(value)) return value.map(plainValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, plainValue(entry)]));
+  }
+  return value;
+}
+
 function asObject(value: unknown): Record<string, unknown> {
   if (typeof value === "string") {
     let parsed: unknown;
@@ -163,6 +181,7 @@ function asObject(value: unknown): Record<string, unknown> {
     }
     return asObject(parsed);
   }
+  if (value instanceof Map) return asObject(plainValue(value));
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("GenLayer result is not a JSON object");
   }
@@ -189,18 +208,113 @@ function statusCode(status: DecisionStatus): 1 | 2 | 3 {
   return 3;
 }
 
+function namedStatus(value: unknown): string | undefined {
+  if (typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value))) {
+    return (transactionsStatusNumberToName as Record<string, string>)[String(value)];
+  }
+  return typeof value === "string" && Object.values(TransactionStatus).includes(value as TransactionStatus) ? value : undefined;
+}
+
+function namedExecutionResult(value: unknown): string | undefined {
+  if (typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value))) {
+    return (executionResultNumberToName as Record<string, string>)[String(value)];
+  }
+  return typeof value === "string" && Object.values(ExecutionResult).includes(value as ExecutionResult) ? value : undefined;
+}
+
+function decodeCalldata(value: Uint8Array): unknown {
+  try {
+    return plainValue(abi.calldata.decode(value));
+  } catch {
+    return undefined;
+  }
+}
+
+function resultValue(value: unknown): unknown {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith('"')) return trimmed;
+    if (/^0x[0-9a-fA-F]+$/.test(trimmed)) {
+      const bytes = Buffer.from(trimmed.slice(2), "hex");
+      if (bytes[0] === 0) return decodeCalldata(bytes.subarray(1));
+      const text = bytes.toString("utf8");
+      return text.trim().startsWith("{") ? text : undefined;
+    }
+    // Studio leader receipts may contain the GenVM return-code-prefixed base64 calldata.
+    if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)) {
+      const bytes = Buffer.from(trimmed, "base64");
+      if (bytes[0] === 0) return decodeCalldata(bytes.subarray(1));
+    }
+    return undefined;
+  }
+  if (value instanceof Map) return plainValue(value);
+  if (typeof value !== "object") return undefined;
+  if (Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  if (typeof record.status === "string" && ("payload" in record || "raw" in record)) {
+    if (record.status !== "return") return undefined;
+    const payload = record.payload;
+    if (typeof payload === "string") return resultValue(payload);
+    if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+      const fields = payload as Record<string, unknown>;
+      if (typeof fields.readable === "string") {
+        const readable = resultValue(fields.readable);
+        if (readable !== undefined) return readable;
+      }
+      if (Array.isArray(fields.raw) && fields.raw.every((entry) => typeof entry === "number")) {
+        return decodeCalldata(Uint8Array.from(fields.raw));
+      }
+      if ("decisionId" in fields || "requestId" in fields) return plainValue(fields);
+    }
+    if (Array.isArray(payload)) return payload;
+    if (typeof record.raw === "string") return resultValue(record.raw);
+    return undefined;
+  }
+  if (typeof record.readable === "string") return resultValue(record.readable);
+  if ("result" in record) return resultValue(record.result);
+  if ("return_data" in record) return resultValue(record.return_data);
+  if ("returnData" in record) return resultValue(record.returnData);
+  return record;
+}
+
 function finalizedResult(value: unknown): unknown {
   if (value === null || typeof value !== "object") throw new Error("GenLayer finalization response is malformed");
   const transaction = value as Record<string, unknown>;
-  if (!isSuccessful(value as Parameters<typeof isSuccessful>[0])) {
-    throw new Error(
-      `GenLayer execution failed: ${String(transaction.statusName ?? "unknown status")} / ${String(transaction.txExecutionResultName ?? "unknown result")}`,
-    );
+  const status = namedStatus(transaction.statusName ?? transaction.status_name ?? transaction.status);
+  const rawExecution = transaction.txExecutionResultName ?? transaction.tx_execution_result_name ??
+    transaction.txExecutionResult ?? transaction.tx_execution_result;
+  let execution = namedExecutionResult(rawExecution);
+  const consensus = transaction.consensus_data ?? transaction.consensusData;
+  const data = consensus && typeof consensus === "object" ? consensus as Record<string, unknown> : undefined;
+  const leaders = data?.leader_receipt ?? data?.leaderReceipt;
+  const receipts = Array.isArray(leaders) ? leaders : leaders === undefined ? [] : [leaders];
+  const latest = receipts.at(-1);
+  if (rawExecution === undefined && status === "FINALIZED" && data?.final === true && latest && typeof latest === "object") {
+    const leader = latest as Record<string, unknown>;
+    const leaderExecution = leader.execution_result ?? leader.executionResult;
+    if ((leaderExecution === "SUCCESS" || leaderExecution === "FINISHED_WITH_RETURN") &&
+        resultValue(leader.result) !== undefined) execution = "FINISHED_WITH_RETURN";
   }
-  const result = transaction.result;
-  if (result !== undefined && typeof result !== "number") return result;
-  if (transaction.return_data !== undefined) return transaction.return_data;
-  if (transaction.execution_result !== undefined) return transaction.execution_result;
+  if (!isSuccessful({ ...transaction, statusName: status, txExecutionResultName: execution } as Parameters<typeof isSuccessful>[0])) {
+    throw new Error(`GenLayer execution failed: ${status ?? "unknown status"} / ${execution ?? "unknown result"}`);
+  }
+  for (const candidate of [transaction.return_data, transaction.returnData, transaction.result, transaction.execution_result]) {
+    const parsed = resultValue(candidate);
+    if (parsed !== undefined) return parsed;
+  }
+  if (data) {
+    for (const receipt of [...receipts].reverse()) {
+      if (!receipt || typeof receipt !== "object") continue;
+      const leader = receipt as Record<string, unknown>;
+      const execution = leader.execution_result ?? leader.executionResult;
+      if (typeof execution === "string" && ["ERROR", "FAILED", "REVERTED", "FINISHED_WITH_ERROR"].includes(execution)) continue;
+      for (const candidate of [leader.result, leader.return_data, leader.returnData]) {
+        const parsed = resultValue(candidate);
+        if (parsed !== undefined) return parsed;
+      }
+    }
+  }
   throw new Error("GenLayer finalized transaction did not contain an execution result");
 }
 
@@ -223,6 +337,26 @@ export function computeEvidenceHash(evidence: RiskAssessment): Hex {
     evidence.evidencePoolCodeHash,
     evidence.evidenceTokenCodeHash,
   ]));
+}
+
+function assessmentFromDecision(decision: Record<string, unknown>): unknown {
+  if (Object.prototype.hasOwnProperty.call(decision, "assessment")) return decision.assessment;
+  // The immutable Studionet evaluator returns the assessment fields at the top level.
+  // Keep accepting that format; never infer a missing assessment from decision metadata.
+  if (!assessmentFields.some((field) => Object.prototype.hasOwnProperty.call(decision, field))) return undefined;
+  return Object.fromEntries(assessmentFields.filter((field) => Object.prototype.hasOwnProperty.call(decision, field))
+    .map((field) => [field, decision[field]]));
+}
+
+export function requireDecisionAssessment(decision: StructuredDecision): RiskAssessment {
+  if (!decision.assessment || typeof decision.assessment !== "object" || Array.isArray(decision.assessment)) {
+    throw new Error("validated GenLayer decision is missing decision.assessment");
+  }
+  const assessment = decision.assessment;
+  if (assessmentFields.some((field) => assessment[field] === undefined || assessment[field] === null)) {
+    throw new Error("validated GenLayer decision has incomplete decision.assessment");
+  }
+  return assessment;
 }
 
 function validateAssessment(value: unknown, request: LoanRequest, now: bigint): RiskAssessment {
@@ -329,7 +463,7 @@ function validateAssessment(value: unknown, request: LoanRequest, now: bigint): 
 export function validateDecision(raw: unknown, request: LoanRequest, now = BigInt(Math.floor(Date.now() / 1000))): StructuredDecision {
   validateLoanRequest(request);
   const decision = asObject(raw);
-  const assessment = validateAssessment(decision.assessment, request, now);
+  const assessment = validateAssessment(assessmentFromDecision(decision), request, now);
   for (const field of [
     "decisionId", "requestId", "status", "reason", "borrower", "asset", "pool",
     "policyVersion", "maxAmount", "maxLtvBps", "expiresAt", "payloadHash",
@@ -480,6 +614,7 @@ export class GenLayerRiskBridge {
     }));
     const finalized = await this.client.waitForFinalization({
       hash: txId as Parameters<GenLayerClient["waitForFinalization"]>[0]["hash"],
+      fullTransaction: true,
     });
     return {
       decision: validateDecision(finalizedResult(finalized), request, this.now()),
@@ -522,6 +657,7 @@ export class GenLayerDecisionService {
           txId: recovered.genlayerTxId,
         }
         : await this.bridge.evaluate(request);
+      requireDecisionAssessment(evaluation.decision);
       const registryReceipt = await this.registry.register(evaluation.decision, {
         requestFingerprint,
         genlayerTxId: evaluation.txId,

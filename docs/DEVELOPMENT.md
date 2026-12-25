@@ -22,7 +22,7 @@ npm run deploy:local
 
 For the GenLayer-to-EVM bridge, configure server-only keys and addresses in the root `.env` and public `VITE_*` values in `frontend/.env.local`. Never put private keys in the frontend environment. See [the bridge README](../genlayer/bridge/README.md) for role provisioning and the local API command.
 
-The bridge unit tests use mocked network clients and do not send public transactions. End-to-end live consensus and EVM registration still require an explicitly configured server, funded accounts, and an authorized relayer.
+The bridge unit tests use mocked network clients and do not send public transactions. `npm run test:assessment` runs a headless Chromium example against the real local Hardhat registry and a simulated GenLayer receipt; see [the example guide](ASSESSMENT_DEMO.md). End-to-end live consensus and EVM registration still require an explicitly configured server, funded accounts, and an authorized relayer.
 
 Never put a real private key in frontend variables. Use test accounts and test networks only.
 
